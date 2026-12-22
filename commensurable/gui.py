@@ -1,0 +1,1322 @@
+"""Window of the program: graph editor, the procedure step by step, response, distances, result."""
+import json
+import math
+import queue
+import threading
+import time
+import tkinter as tk
+import webbrowser
+from dataclasses import replace
+from tkinter import filedialog, messagebox, ttk
+
+from . import graphs, version
+from .drawing import curves, label_point, layout, part
+from .examples import EXAMPLES, random_graph
+from .procedure import (RELATION, from_graph, from_response, load_edges, names_text, number_text, reconstruct, report, report_short,
+                        response_to_dict, search_text, theorem_text)
+from .solver import Cancelled, Control
+
+INK, MUTED, LINE, FAINT = "#111827", "#667085", "#98a2b3", "#e4e7ec"
+FOUND, NEW, OPEN, BOUNDARY = "#0f766e", "#d97706", "#98a2b3", "#475467"
+GOOD, BAD = "#047857", "#b91c1c"
+GROUPS = ("#7e22ce", "#1d4ed8", "#be185d", "#a16207", "#0e7490", "#4d7c0f", "#c2410c", "#6d28d9")
+FONT, SMALL, BOLD, TITLE = ("TkDefaultFont", 10), ("TkDefaultFont", 9), ("TkDefaultFont", 10, "bold"), ("TkDefaultFont", 13, "bold")
+
+TIME_LIMITS = {"none": None, "10 s": 10, "1 min": 60, "5 min": 300, "30 min": 1800}
+
+FLOW = (("R1", "Step 1: response →\nspace of the vertices"), ("P", "Step 2: pass along\none open edge"), ("C?", "Compare\nthe pulses"),
+        ("C", "Step 3: close by\nthe last edges"), ("L", "Step 4: hidden vertices,\nlayer by layer"))
+FLOW_TIPS = {
+    "R1": "Step 1. The pulses give the vertex space, the random walk A, the total length and the vertices next to the boundary.",
+    "P": "Step 2. If a found vertex has one open edge, the rest of its equation is the vector of the next vertex.",
+    "C?": "Step 3. The numbers F(k): pulses between two found vertices through the unknown part. If all of them are explained "
+          "by edges, the graph is complete. If not, there are hidden vertices.",
+    "C": "Step 3. The remaining edges are read off the numbers F(k).",
+    "L": "Step 4. The unknown part is built outwards from the found vertices, one step h at a time. The pulses F(2j-2), F(2j-1) "
+         "go j steps into it and back, so they test the layer j at once."}
+
+GUIDE = """1. The graph
+   - Choose an example, a random graph, or type the edges: two vertex names and a length, then 'Add edge'.
+     New names create new vertices. Loops (the same name twice) and parallel edges are allowed.
+   - The boundary vertices are the vertices of valence one: the waves are sent and received there.
+   - The lengths must be commensurable: 2, 0.7, 5/3, or 3*sqrt(2) and sqrt(2). The step h is found automatically.
+     For lengths with irrational ratios use the program Metric Graph Propagation.
+   - Clicking two vertices in the picture puts their names in the fields; vertices can be dragged.
+
+2. Reconstruct (F5)
+   The program computes the boundary response of the graph and then uses only this response. The graph is
+   not used again until the final comparison. A response can also be opened from a file, without any graph.
+
+3. The tabs
+   - Procedure: the graph found so far. Orange: found in this step; green: found before; dashed: open edges,
+     whose other ends are not known yet. On the right: what was computed, and the table of the found vertices.
+   - Response: the given pulses (bars) and those of the graph found (rings).
+   - Distances: the eikonal coordinates of the found vertices, i.e. their distances to the boundary vertices.
+   - Result: the given graph and the graph found, the checks, and what the theorems say. Coloured rings of one
+     colour mark points at which all the waves are equal; such points can be glued.
+
+4. The procedure (Reconstruction of Kirchhoff graphs with commensurable edge lengths ..., Section 5)
+   Step 1. The pulses give a space with an operator A (the random walk on the graph divided into pieces of length h)
+       and one vector for every boundary vertex. A vertex v of the graph is a vector with norm squared 1/valence.
+   Step 2. If a found vertex has one open edge, the next vertex along it is found.
+   Step 3. If all the pulses through the unknown part are explained by edges between found vertices, the graph is
+       complete.
+   Step 4. Otherwise there are hidden vertices. The unknown part is built in layers: the layer j contains the points
+       at the distance j*h from the found vertices. Only the first j layers influence the pulses F(k) with k < 2j, so
+       every layer is tested as soon as it is added, and wrong choices are dropped early.
+   The response gives the amplitudes, the eikonals give the times.
+
+5. What is guaranteed
+   - Every graph found has the given response (Theorem 1).
+   - 'Find all graphs' runs the search to its end. Then ALL the Kirchhoff graphs with lengths that are multiples of h
+     and with this response are found. If there is only one, the graph is determined by its response.
+   - If every branching vertex of the cyclic part has a tree or a boundary edge, Steps 1-3 suffice (Theorem 3).
+   - There is no limit on the number of the hidden vertices, but the time grows with it. The search can be stopped,
+     or a time limit can be set; the program always says whether the search was complete."""
+
+
+class Tooltip:
+    def __init__(self, widget, text):
+        self.widget, self.text, self.window = widget, text, None
+        widget.bind("<Enter>", self._show, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _show(self, _event=None):
+        if self.window is None:
+            self.window = tk.Toplevel(self.widget)
+            self.window.wm_overrideredirect(True)
+            self.window.wm_geometry(f"+{self.widget.winfo_rootx() + 12}+"
+                                    f"{self.widget.winfo_rooty() + self.widget.winfo_height() + 4}")
+            tk.Label(self.window, text=self.text, background="#fffbe6", relief="solid", borderwidth=1, justify="left",
+                     wraplength=340, padx=6, pady=3).pack()
+
+    def _hide(self, _event=None):
+        if self.window is not None:
+            self.window.destroy()
+            self.window = None
+
+
+class Frame2D:
+    """Transformation of the plane of a picture to a rectangle of a canvas."""
+
+    def __init__(self, points, box, margin=46):
+        x0, y0, x1, y1 = box
+        xs, ys = [p[0] for p in points], [p[1] for p in points]
+        width, height = max(xs) - min(xs) or 1e-6, max(ys) - min(ys) or 1e-6
+        self.scale = min((x1 - x0 - 2 * margin) / width, (y1 - y0 - 2 * margin) / height, 190)
+        self.scale = max(self.scale, 1.0)
+        self.cx, self.cy = (min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2
+        self.mx, self.my = (x0 + x1) / 2, (y0 + y1) / 2
+
+    def __call__(self, p):
+        return self.mx + (p[0] - self.cx) * self.scale, self.my + (p[1] - self.cy) * self.scale
+
+    def back(self, x, y):
+        return (x - self.mx) / self.scale + self.cx, (y - self.my) / self.scale + self.cy
+
+
+class _Positions(dict):
+    """Positions of the vertices of the graphs found, computed when a graph is shown for the first time."""
+
+    def __init__(self, window):
+        super().__init__()
+        self.window = window
+
+    def __missing__(self, number):
+        self[number] = self.window._positions_of(self.window.run.solutions[number])
+        return self[number]
+
+
+class ReconstructionGUI:
+    def __init__(self, root):
+        self.root = root
+        root.title(f"{version.APP_NAME} {version.__version__}")
+        root.geometry(f"{min(1420, root.winfo_screenwidth() - 40)}x{min(860, root.winfo_screenheight() - 110)}")
+        root.minsize(1060, 640)
+        self.edges = []                    # given graph: [a, b, exact length, text]
+        self.positions = {}
+        self.run = None
+        self.given_response = None         # Run made from a response file
+        self.solution = 0
+        self.step = 0
+        self.found_positions = []
+        self.thread, self.stop_flag, self.queue = None, threading.Event(), queue.Queue()
+        self._drag, self._picked, self._playing, self._transform = None, [], None, None
+        self._build()
+        self.load_example("main example of the article (Figure 1)")
+        self.root.after(80, self._poll)
+
+    # ------------------------------------------------------------------ layout
+    def _build(self):
+        menubar = tk.Menu(self.root)
+        menu = tk.Menu(menubar, tearoff=0)
+        examples = tk.Menu(menu, tearoff=0)
+        for name in EXAMPLES:
+            examples.add_command(label=name, command=lambda n=name: self.load_example(n))
+        menu.add_cascade(label="Examples", menu=examples)
+        menu.add_command(label="Random graph...", command=self.random_dialog)
+        menu.add_separator()
+        menu.add_command(label="Open graph or response...", accelerator="Ctrl+O", command=self.open_file)
+        menu.add_command(label="Save graph...", accelerator="Ctrl+S", command=self.save_graph)
+        menu.add_command(label="Save response...", command=self.save_response)
+        menu.add_command(label="Save report...", command=self.save_report)
+        menu.add_separator()
+        menu.add_command(label="Exit", command=self.root.destroy)
+        menubar.add_cascade(label="File", menu=menu)
+        menu = tk.Menu(menubar, tearoff=0)
+        menu.add_command(label="Reconstruct", accelerator="F5", command=self.start)
+        menu.add_command(label="Find all graphs", command=self.more)
+        menu.add_command(label="Stop", accelerator="Esc", command=self.stop)
+        menubar.add_cascade(label="Compute", menu=menu)
+        menu = tk.Menu(menubar, tearoff=0)
+        menu.add_command(label="Guide and the procedure", command=self.show_guide)
+        menu.add_command(label="About", command=self.show_about)
+        menubar.add_cascade(label="Help", menu=menu)
+        self.root.config(menu=menubar)
+        self.root.bind("<F5>", lambda _e: self.start())
+        self.root.bind("<Escape>", lambda _e: self.stop())
+        self.root.bind("<Control-o>", lambda _e: self.open_file())
+        self.root.bind("<Control-s>", lambda _e: self.save_graph())
+        for key, change in (("<Left>", -1), ("<Right>", 1)):
+            self.root.bind(key, lambda e, c=change: None if e.widget.winfo_class() in
+                           ("TEntry", "Entry", "Text", "TCombobox", "Listbox", "TNotebook") else self.move(c))
+
+        paned = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
+        paned.pack(fill=tk.BOTH, expand=True)
+        left, right = ttk.Frame(paned, padding=6), ttk.Frame(paned)
+        paned.add(left, weight=0)
+        paned.add(right, weight=1)
+        self.left_tabs = ttk.Notebook(left, width=360)
+        self.left_tabs.pack(fill=tk.BOTH, expand=True)
+        setup, text_tab = ttk.Frame(self.left_tabs, padding=6), ttk.Frame(self.left_tabs, padding=6)
+        self.left_tabs.add(setup, text="Setup")
+        self.left_tabs.add(text_tab, text="Report")
+        self._build_setup(setup)
+        self._build_report(text_tab)
+
+        self.tabs = ttk.Notebook(right)
+        self.tabs.pack(fill=tk.BOTH, expand=True, padx=(0, 6), pady=6)
+        self.graph_tab, self.steps_tab, self.response_tab, self.distance_tab, self.result_tab = (
+            ttk.Frame(self.tabs) for _ in range(5))
+        for tab, name in ((self.graph_tab, "Given graph"), (self.steps_tab, "Procedure"), (self.response_tab, "Response"),
+                          (self.distance_tab, "Distances"), (self.result_tab, "Result")):
+            self.tabs.add(tab, text=f"  {name}  ")
+        self.graph_canvas = self._canvas(self.graph_tab, self.draw_given)
+        self.graph_canvas.bind("<ButtonPress-1>", self._press)
+        self.graph_canvas.bind("<B1-Motion>", self._move_vertex)
+        self.graph_canvas.bind("<ButtonRelease-1>", self._release)
+        self._build_steps(self.steps_tab)
+        bar = ttk.Frame(self.response_tab, padding=(8, 6))
+        bar.pack(fill=tk.X)
+        ttk.Label(bar, text="Source of the pulse:").pack(side=tk.LEFT)
+        self.source = tk.StringVar()
+        self.source_box = ttk.Combobox(bar, textvariable=self.source, state="readonly", width=10)
+        self.source_box.pack(side=tk.LEFT, padx=6)
+        self.source_box.bind("<<ComboboxSelected>>", lambda _e: self.draw_response())
+        self.response_note = ttk.Label(bar, foreground=MUTED)
+        self.response_note.pack(side=tk.LEFT, padx=8)
+        self.response_canvas = self._canvas(self.response_tab, self.draw_response)
+        self.distance_canvas = self._canvas(self.distance_tab, self.draw_distances)
+        self._build_result(self.result_tab)
+
+    def _canvas(self, parent, draw, **options):
+        canvas = tk.Canvas(parent, background="white", highlightthickness=0, **options)
+        canvas.pack(fill=tk.BOTH, expand=True)
+        canvas.bind("<Configure>", lambda _e: draw())
+        return canvas
+
+    @staticmethod
+    def _hint(parent, text):
+        label = ttk.Label(parent, text=text, foreground=MUTED, wraplength=322, justify="left")
+        label.pack(anchor="w", pady=(0, 4))
+        return label
+
+    def _build_setup(self, tab):
+        row = ttk.Frame(tab)
+        row.pack(fill=tk.X, pady=(0, 6))
+        button = ttk.Menubutton(row, text="Examples ▾")
+        menu = tk.Menu(button, tearoff=0)
+        for name in EXAMPLES:
+            menu.add_command(label=name, command=lambda n=name: self.load_example(n))
+        button.configure(menu=menu)
+        button.pack(side=tk.LEFT, expand=True, fill=tk.X)
+        for text, command, tip in (("Random...", self.random_dialog, "A random graph with chosen numbers of vertices and cycles."),
+                                   ("Open...", self.open_file, "Open a graph or a response (Ctrl+O). Graph files are common "
+                                                               "with Metric Graph Propagation."),
+                                   ("Clear", self.clear, "Start from an empty graph.")):
+            b = ttk.Button(row, text=text, command=command, width={"Random...": 9, "Open...": 6}.get(text, 5))
+            b.pack(side=tk.LEFT, padx=(3, 0))
+            Tooltip(b, tip)
+
+        box = ttk.LabelFrame(tab, text=" ① The graph ", padding=6)
+        box.pack(fill=tk.BOTH, expand=True)
+        self._hint(box, "Type the names of two vertices and a length. New names create vertices; the same name twice makes a "
+                        "loop. Vertices of valence one are the boundary.")
+        row = ttk.Frame(box)
+        row.pack(fill=tk.X)
+        self.a_var, self.b_var, self.length_var = tk.StringVar(), tk.StringVar(), tk.StringVar(value="1")
+        for text, variable, width in (("from", self.a_var, 6), ("to", self.b_var, 6), ("length", self.length_var, 8)):
+            ttk.Label(row, text=text).pack(side=tk.LEFT)
+            entry = ttk.Entry(row, textvariable=variable, width=width)
+            entry.pack(side=tk.LEFT, padx=(3, 6))
+            entry.bind("<Return>", lambda _e: self.add_edge())
+        row = ttk.Frame(box)
+        row.pack(fill=tk.X, pady=4)
+        for text, command, tip in (("Add edge", self.add_edge, "Enter"),
+                                   ("Set length", self.set_length, "Give the selected edges this length."),
+                                   ("Delete", self.delete_edges, "Delete the selected edges.")):
+            b = ttk.Button(row, text=text, command=command)
+            b.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 3))
+            Tooltip(b, tip)
+        frame = ttk.Frame(box)
+        frame.pack(fill=tk.BOTH, expand=True)
+        self.edge_list = tk.Listbox(frame, height=5, selectmode=tk.EXTENDED, exportselection=False, activestyle="none")
+        scroll = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=self.edge_list.yview)
+        self.edge_list.configure(yscrollcommand=scroll.set)
+        self.edge_list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.edge_list.bind("<<ListboxSelect>>", lambda _e: self._edge_selected())
+        self.edge_list.bind("<Delete>", lambda _e: self.delete_edges())
+        self.info = ttk.Label(box, text="", wraplength=322, justify="left")
+        self.info.pack(anchor="w", pady=(6, 0))
+
+        box = ttk.LabelFrame(tab, text=" ② Reconstruct from the response ", padding=6)
+        box.pack(fill=tk.X, pady=6)
+        self._hint(box, "The response of the graph is computed; after that only the response is used.")
+        self.run_button = ttk.Button(box, text="▶  Reconstruct   (F5)", command=self.start)
+        self.run_button.pack(fill=tk.X, ipady=4)
+        row = ttk.Frame(box)
+        row.pack(fill=tk.X, pady=(4, 0))
+        self.more_button = ttk.Button(row, text="Find all graphs", command=self.more)
+        self.more_button.pack(side=tk.LEFT, expand=True, fill=tk.X)
+        Tooltip(self.more_button, "Run the search to its end: all the graphs with the same boundary and the same response.")
+        self.stop_button = ttk.Button(row, text="Stop", command=self.stop, state=tk.DISABLED)
+        self.stop_button.pack(side=tk.LEFT, padx=(4, 0))
+        row = ttk.Frame(box)
+        row.pack(fill=tk.X, pady=(6, 0))
+        ttk.Label(row, text="time limit:").pack(side=tk.LEFT)
+        self.time_limit = tk.StringVar(value="none")
+        limit = ttk.Combobox(row, textvariable=self.time_limit, values=list(TIME_LIMITS), width=8, state="readonly")
+        limit.pack(side=tk.LEFT, padx=4)
+        Tooltip(limit, "The search can also be stopped at any time. The program says whether it was complete.")
+        self.progress = ttk.Label(box, text="", foreground="#1d4ed8", wraplength=322, justify="left")
+        self.progress.pack(anchor="w", pady=(4, 0))
+
+    def _build_report(self, tab):
+        frame = ttk.Frame(tab)
+        frame.pack(fill=tk.BOTH, expand=True)
+        self.report_text = tk.Text(frame, wrap="none", font=("Courier New", 9), width=46, state=tk.DISABLED)
+        sy = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=self.report_text.yview)
+        sx = ttk.Scrollbar(frame, orient=tk.HORIZONTAL, command=self.report_text.xview)
+        self.report_text.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
+        self.report_text.grid(row=0, column=0, sticky="nsew")
+        sy.grid(row=0, column=1, sticky="ns")
+        sx.grid(row=1, column=0, sticky="ew")
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        ttk.Button(tab, text="Copy report", command=self.copy_report).pack(fill=tk.X, pady=(4, 0))
+
+    def _build_steps(self, tab):
+        self.flow = tk.Canvas(tab, background="white", height=66, highlightthickness=0)
+        self.flow.pack(fill=tk.X)
+        self.flow.bind("<Configure>", lambda _e: self.draw_flow())
+        self.flow.bind("<Motion>", self._flow_hover)
+        self.flow.bind("<Leave>", lambda _e: self._flow_tip(None))
+        controls = ttk.Frame(tab, padding=(8, 6))
+        controls.pack(side=tk.BOTTOM, fill=tk.X)
+        self.back_button = ttk.Button(controls, text="◀", width=4, command=lambda: self.move(-1))
+        self.back_button.pack(side=tk.LEFT)
+        self.next_button = ttk.Button(controls, text="▶", width=4, command=lambda: self.move(1))
+        self.next_button.pack(side=tk.LEFT, padx=(2, 8))
+        self.play_button = ttk.Button(controls, text="Play", width=7, command=self.play)
+        self.play_button.pack(side=tk.LEFT)
+        self.slider = ttk.Scale(controls, from_=0, to=1, orient=tk.HORIZONTAL, command=self._slider)
+        self.slider.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10)
+        self.step_label = ttk.Label(controls, text="", width=14)
+        self.step_label.pack(side=tk.LEFT)
+        ttk.Label(controls, text="Graph:").pack(side=tk.LEFT, padx=(8, 3))
+        self.solution_var = tk.StringVar()
+        self.solution_box = ttk.Combobox(controls, textvariable=self.solution_var, state="readonly", width=8)
+        self.solution_box.pack(side=tk.LEFT)
+        self.solution_box.bind("<<ComboboxSelected>>", lambda _e: self._choose(self.solution_box.current()))
+        body = ttk.PanedWindow(tab, orient=tk.HORIZONTAL)
+        body.pack(fill=tk.BOTH, expand=True)
+        picture, side = ttk.Frame(body), ttk.Frame(body, padding=(8, 6))
+        body.add(picture, weight=3)
+        body.add(side, weight=2)
+        self.step_canvas = self._canvas(picture, self.draw_step, width=560)
+        self.used = tk.Canvas(side, height=26, highlightthickness=0, background=self._background())
+        self.used.pack(fill=tk.X)
+        self.explain = tk.Text(side, wrap="word", height=10, width=48, relief="flat", font=FONT, state=tk.DISABLED,
+                               background="white", padx=8, pady=6, spacing1=1, spacing3=4)
+        self.explain.pack(fill=tk.BOTH, expand=True, pady=(4, 6))
+        self.explain.tag_configure("title", font=TITLE, spacing3=8)
+        self.explain.tag_configure("table", font=("Courier New", 9), foreground="#344054", spacing3=1)
+        self.explain.tag_configure("muted", foreground=MUTED, font=SMALL)
+        ttk.Label(side, text="Vertices found (their vectors are known)").pack(anchor="w")
+        frame = ttk.Frame(side)
+        frame.pack(fill=tk.BOTH, expand=False)
+        self.table = ttk.Treeview(frame, columns=("name", "valence", "open", "distance"), show="headings", height=6)
+        for column, text, width in (("name", "vertex", 58), ("valence", "valence", 58), ("open", "open", 48),
+                                    ("distance", "distances to the boundary", 210)):
+            self.table.heading(column, text=text)
+            self.table.column(column, width=width, anchor="w" if column == "distance" else "center", stretch=column == "distance")
+        scroll = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=self.table.yview)
+        self.table.configure(yscrollcommand=scroll.set)
+        self.table.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.table.tag_configure("new", foreground=NEW)
+
+    def _background(self):
+        return ttk.Style().lookup("TFrame", "background") or self.root.cget("background")
+
+    def _build_result(self, tab):
+        self.result_text = tk.Text(tab, wrap="word", height=11, relief="flat", font=FONT, state=tk.DISABLED,
+                                   background="#f9fafb", padx=14, pady=10, spacing3=3)
+        self.result_text.pack(side=tk.BOTTOM, fill=tk.X)
+        self.result_text.tag_configure("head", font=BOLD, spacing1=6)
+        self.result_text.tag_configure("good", foreground=GOOD, font=BOLD)
+        self.result_text.tag_configure("bad", foreground=BAD, font=BOLD)
+        self.result_text.tag_configure("muted", foreground=MUTED)
+        bar = ttk.Frame(tab, padding=(8, 5))
+        bar.pack(fill=tk.X)
+        self.glued = tk.BooleanVar(value=False)
+        self.glue_box = ttk.Checkbutton(bar, text="Glue the points with equal waves (reduced graphs)", variable=self.glued,
+                                        command=self.draw_result)
+        self.glue_box.pack(side=tk.LEFT)
+        Tooltip(self.glue_box, "Points at which all the waves from the boundary are equal can be glued without changing the "
+                               "response (Proposition 8). Two graphs related by gluing have the same reduced graph.")
+        self.result_canvas = self._canvas(tab, self.draw_result)
+
+    # ------------------------------------------------------------------ the given graph
+    def load_example(self, name):
+        self._set_graph(EXAMPLES[name], EXAMPLES[name]["description"])
+
+    def _set_graph(self, data, note=""):
+        try:
+            edges = [(a, b, value) for a, b, value in load_edges(data)]
+        except (KeyError, ValueError, TypeError) as error:
+            messagebox.showerror("Graph", str(error))
+            return
+        self.edges = [[a, b, value, str(e["length"])] for (a, b, value), e in zip(edges, data["edges"])]
+        self.positions = {}
+        self.given_response = None
+        self._changed(note)
+
+    def _integer_edges(self):
+        """Edges with integer lengths for the pictures; equal lengths if they are not commensurable."""
+        try:
+            _, numbers = graphs.common_step([e[2] for e in self.edges])
+        except graphs.GraphError:
+            numbers = [1] * len(self.edges)
+        return [(e[0], e[1], n) for e, n in zip(self.edges, numbers)]
+
+    def _changed(self, note=""):
+        """The graph was changed: old results are invalid."""
+        self.stop()
+        self.run, self.solution, self.step, self.found_positions = None, 0, 0, {}
+        self._picked = []
+        self._stop_playing()
+        chosen = self.edge_list.curselection()
+        self.edge_list.delete(0, tk.END)
+        for a, b, _, text in self.edges:
+            self.edge_list.insert(tk.END, f"{a} – {b}     {text}" + ("     (loop)" if a == b else ""))
+        for i in chosen:
+            if i < len(self.edges):
+                self.edge_list.selection_set(i)
+        if self.edges:
+            known = {v: p for v, p in self.positions.items()}
+            names = {v for e in self.edges for v in e[:2]}
+            if not names <= set(known):
+                self.positions = layout(self._integer_edges(), previous=known if len(known) > 1 else None)
+        self._update_info()
+        self.progress.configure(text=note)
+        self._set_report("Press Reconstruct (F5): the data, the steps and the checks appear here.")
+        self._refresh()
+        self.tabs.select(self.graph_tab)
+
+    def _update_info(self):
+        if self.given_response is not None:
+            run = self.given_response
+            self.info.configure(text=f"Only the response is given: boundary {names_text(run.boundary)}, step h = "
+                                     f"{number_text(run.h)}, {len(run.pulses)} pulses per pair.", foreground=INK)
+            return
+        try:
+            graphs.check(self.edges and [tuple(e[:3]) for e in self.edges])
+            edges = self._checked()
+            h = graphs.common_step([e[2] for e in self.edges])[0]
+        except graphs.GraphError as error:
+            self.info.configure(text=str(error), foreground=BAD)
+            return
+        total = sum(e[2] for e in edges)
+        hidden = graphs.hidden_vertices(edges)
+        cycles = len(edges) - len(graphs.valences(edges)) + 1
+        text = (f"Boundary: {names_text(graphs.boundary_of(edges))}. Independent cycles: {cycles}.\n"
+                f"Step h = {number_text(h)}, total length {number_text(h * total)} = {total}h.\n")
+        text += (f"Hidden vertices: {names_text(hidden)}." if hidden else
+                 "No hidden vertices: Steps 1–3 suffice (Theorem 3).")
+        if total > 90:
+            text += "\nMany pieces of length h: the exact computation can take a while."
+        self.info.configure(text=text, foreground=INK)
+
+    def _checked(self):
+        graphs.common_step([e[2] for e in self.edges])
+        return self._integer_edges()
+
+    def add_edge(self):
+        a, b = self.a_var.get().strip(), self.b_var.get().strip()
+        if not a or not b:
+            messagebox.showinfo("Add edge", "Type the names of both ends of the edge (or click two vertices in the picture).")
+            return
+        try:
+            value = graphs.parse_length(self.length_var.get())
+        except graphs.GraphError as error:
+            messagebox.showerror("Length", str(error))
+            return
+        self.given_response = None
+        self.edges.append([a, b, value, self.length_var.get().strip()])
+        self.a_var.set("")
+        self.b_var.set("")
+        self._changed()
+
+    def set_length(self):
+        chosen = self.edge_list.curselection()
+        if not chosen:
+            messagebox.showinfo("Set length", "Select one or more edges in the list.")
+            return
+        try:
+            value = graphs.parse_length(self.length_var.get())
+        except graphs.GraphError as error:
+            messagebox.showerror("Length", str(error))
+            return
+        for i in chosen:
+            self.edges[i][2:] = [value, self.length_var.get().strip()]
+        self._changed()
+
+    def delete_edges(self):
+        chosen = set(self.edge_list.curselection())
+        if chosen:
+            self.edges = [e for i, e in enumerate(self.edges) if i not in chosen]
+            self.edge_list.selection_clear(0, tk.END)
+            names = {v for e in self.edges for v in e[:2]}
+            self.positions = {v: p for v, p in self.positions.items() if v in names}
+            self._changed()
+
+    def _edge_selected(self):
+        chosen = self.edge_list.curselection()
+        if len(chosen) == 1:
+            self.length_var.set(self.edges[chosen[0]][3])
+        self.draw_given()
+
+    def clear(self):
+        self.edges, self.positions, self.given_response = [], {}, None
+        self._changed("Type the first edge.")
+
+    def random_dialog(self):
+        window = tk.Toplevel(self.root)
+        window.title("Random graph")
+        window.transient(self.root)
+        window.resizable(False, False)
+        frame = ttk.Frame(window, padding=14)
+        frame.pack()
+        values = {}
+        for row, (key, text, start, low) in enumerate((
+                ("interior", "interior vertices", 4, 1), ("boundary", "boundary vertices", 3, 1),
+                ("cycles", "independent cycles", 3, 0), ("longest", "longest edge, in steps", 3, 1))):
+            ttk.Label(frame, text=text).grid(row=row, column=0, sticky="w", pady=2)
+            values[key] = tk.StringVar(value=str(start))
+            ttk.Spinbox(frame, from_=low, to=10 ** 9, textvariable=values[key], width=8).grid(row=row, column=1, padx=(10, 0))
+        note = ttk.Label(frame, foreground=MUTED, wraplength=290, justify="left")
+        note.grid(row=4, column=0, columnspan=2, pady=8, sticky="w")
+
+        def read():
+            return {key: int(variable.get()) for key, variable in values.items()}
+
+        def explain(*_):
+            """What to expect of these numbers; there are no limits except those of the graphs themselves."""
+            try:
+                n = read()
+            except ValueError:
+                note.configure(text="Type four integers.", foreground=BAD)
+                return
+            if n["boundary"] + 2 * n["cycles"] < n["interior"] + 2:
+                note.configure(text=f"All valences are at least three only if (boundary vertices) + 2·(cycles) ≥ "
+                                    f"{n['interior'] + 2}. Take more cycles or boundary vertices.", foreground=BAD)
+                return
+            length = (n["interior"] - 1 + n["cycles"] + n["boundary"]) * (n["longest"] + 1) / 2
+            text = f"Total length about {length:.0f} steps."
+            hidden = n["interior"] - n["boundary"]
+            if hidden > 0:
+                text += (f" At least {hidden} interior vert{'ex has' if hidden == 1 else 'ices have'} no boundary edge and may be "
+                         "hidden; the time of the search grows with their number.")
+            if length > 150:
+                text += " The arithmetic is exact, so for long graphs already the first step takes a while; it can be stopped."
+            note.configure(text=text, foreground=MUTED)
+
+        def make():
+            try:
+                data = random_graph(**read())
+            except ValueError as error:
+                message = "Type four integers." if "invalid literal" in str(error) else str(error)
+                messagebox.showerror("Random graph", message, parent=window)
+                return
+            self._set_graph(data, "Random graph.")
+
+        for variable in values.values():
+            variable.trace_add("write", explain)
+        explain()
+        row = ttk.Frame(frame)
+        row.grid(row=5, column=0, columnspan=2, sticky="e")
+        ttk.Button(row, text="Make a graph", command=make).pack(side=tk.LEFT)
+        ttk.Button(row, text="Close", command=window.destroy).pack(side=tk.LEFT, padx=(6, 0))
+
+    # ------------------------------------------------------------------ files
+    def open_file(self):
+        name = filedialog.askopenfilename(filetypes=[("JSON files", "*.json"), ("All files", "*.*")])
+        if not name:
+            return
+        try:
+            with open(name, encoding="utf-8") as handle:
+                data = json.load(handle)
+            if "response" in data:
+                run = from_response(data)
+            else:
+                self._set_graph(data, "")
+                return
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
+            messagebox.showerror("Open", f"The file cannot be read: {error}")
+            return
+        self.edges, self.positions = [], {}
+        self.given_response = run
+        self._changed("Only the response is given.")
+
+    def save_graph(self):
+        if not self.edges:
+            messagebox.showinfo("Save graph", "There is no given graph.")
+            return
+        name = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("JSON files", "*.json")])
+        if name:
+            count = graphs.valences([tuple(e[:3]) for e in self.edges])
+            data = {"vertices": [{"name": v, "type": "boundary" if n == 1 else "interior"} for v, n in count.items()],
+                    "edges": [{"a": a, "b": b, "length": text} for a, b, _, text in self.edges]}
+            self._write(name, json.dumps(data, indent=2, ensure_ascii=False))
+
+    def save_response(self):
+        try:
+            run = self.run or self.given_response or from_graph([tuple(e[:3]) for e in self.edges])
+        except graphs.GraphError as error:
+            messagebox.showerror("Save response", str(error))
+            return
+        name = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("JSON files", "*.json")])
+        if name:
+            self._write(name, json.dumps(response_to_dict(run)))
+
+    def save_report(self):
+        name = filedialog.asksaveasfilename(defaultextension=".txt", filetypes=[("Text files", "*.txt")])
+        if name:
+            self._write(name, self.report_text.get("1.0", tk.END))
+
+    @staticmethod
+    def _write(name, text):
+        try:
+            with open(name, "w", encoding="utf-8") as handle:
+                handle.write(text)
+        except OSError as error:
+            messagebox.showerror("Save", str(error))
+
+    def copy_report(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.report_text.get("1.0", tk.END))
+
+    def _set_report(self, text):
+        self.report_text.configure(state=tk.NORMAL)
+        self.report_text.delete("1.0", tk.END)
+        self.report_text.insert("1.0", text)
+        self.report_text.configure(state=tk.DISABLED)
+
+    # ------------------------------------------------------------------ computation in the background
+    def start(self):
+        self._launch(1)
+
+    def more(self):
+        self._launch(None)
+
+    def _launch(self, wanted):
+        """Looks for one graph, or for all of them (``wanted`` is None)."""
+        if self.thread is not None:
+            return
+        try:
+            if self.given_response is not None:
+                run = self.given_response
+            elif self.run is not None:
+                run = self.run
+            else:
+                run, edges = None, [tuple(e[:3]) for e in self.edges]      # the response is computed in the background
+                graphs.check(edges)
+                graphs.common_step([e[2] for e in edges])
+        except graphs.GraphError as error:
+            messagebox.showerror("Reconstruct", str(error))
+            return
+        self._stop_playing()
+        self.stop_flag = threading.Event()
+        flag, results, limit = self.stop_flag, self.queue, TIME_LIMITS[self.time_limit.get()]
+        if run is not None:
+            run = replace(run, solutions=[], status="", complete=False)  # the window goes on showing the old one
+        end = None if limit is None else time.time() + limit
+        found = [0]
+
+        def progress(message):
+            count = f"{found[0]} graph{'s' if found[0] != 1 else ''} found. " if wanted is None else ""
+            results.put(("progress", flag, count + message))
+
+        def on_solution(_solution):
+            found[0] += 1
+
+        control = Control(lambda: flag.is_set() or (end is not None and time.time() > end), progress)
+
+        def work():
+            try:
+                data = run
+                if data is None:
+                    progress("The response of the graph…")
+                    data = from_graph(edges, control.check)
+                reconstruct(data, control, wanted=wanted, on_solution=on_solution)
+                results.put(("done", flag, (data, wanted is None)))
+            except Cancelled:                                    # stopped while the response was being computed
+                results.put(("stopped", flag, None))
+            except Exception as error:                       # shown to the user, the window stays usable
+                results.put(("error", flag, f"{type(error).__name__}: {error}"))
+
+        self.thread = threading.Thread(target=work, daemon=True)
+        self.run_button.configure(state=tk.DISABLED)
+        self.more_button.configure(state=tk.DISABLED)
+        self.stop_button.configure(state=tk.NORMAL)
+        self.progress.configure(text="Computing…")
+        self.thread.start()
+
+    def stop(self):
+        self.stop_flag.set()
+
+    def _poll(self):
+        last = None
+        try:
+            while True:
+                kind, flag, value = self.queue.get_nowait()
+                if kind == "progress":
+                    last = value if flag is self.stop_flag and not flag.is_set() else last
+                    continue
+                self.thread = None
+                self.run_button.configure(state=tk.NORMAL)
+                self.more_button.configure(state=tk.NORMAL)
+                self.stop_button.configure(state=tk.DISABLED)
+                if kind == "stopped":
+                    self.progress.configure(text="Stopped before the response was computed.")
+                elif kind == "error":
+                    self.progress.configure(text="")
+                    messagebox.showerror("Reconstruct", value)
+                else:
+                    self._finished(*value, stopped=flag.is_set())
+                last = None
+        except queue.Empty:
+            pass
+        if last:
+            self.progress.configure(text=last)
+        self.root.after(80, self._poll)
+
+    def _finished(self, run, everything, stopped):
+        same = (self.given_response.pulses is run.pulses if self.given_response is not None else
+                run.edges is not None and [e[:2] for e in run.edges] == [tuple(e[:2]) for e in self.edges])
+        if not same:                                          # the graph was changed meanwhile
+            return
+        self.run = run
+        number = len(run.solutions)
+        self.found_positions = _Positions(self)
+        self._set_report(report(run) if number <= 20 else report_short(run))
+        self.solution_box.configure(values=[f"{k + 1} of {number}" for k in range(min(number, 200))])
+        self.source_box.configure(values=run.boundary)
+        if self.source.get() not in run.boundary:
+            self.source.set(run.boundary[0])
+        spent = f"{max(run.seconds, 0.1):.1f} s"
+        if number:
+            self._choose(0)
+            self.tabs.select(self.result_tab if everything else self.steps_tab)
+        if everything or not number:
+            text = f"{search_text(run)} {spent}."
+            if everything and number and not run.complete:
+                text = f"Found: {number}. " + text
+        else:
+            text = f"Found in {spent}." + (" It is the only graph." if run.complete else "")
+        self.progress.configure(text=text)
+        self._refresh()
+
+    def _positions_of(self, solution):
+        """The graph found is drawn over the given one when they are isometric."""
+        edges = solution.found.edges
+        if solution.isometry:
+            return {v: self.positions[w] for v, w in solution.isometry.items()}
+        ends = {v: p for v, p in self.positions.items() if v in self.run.boundary} if len(self.run.boundary) > 1 else {}
+        return layout(edges, fixed=ends)
+
+    # ------------------------------------------------------------------ steps
+    @property
+    def current(self):
+        if self.run is None or not self.run.solutions:
+            return None
+        return self.run.solutions[self.solution]
+
+    def _choose(self, number):
+        self.solution = number
+        solution = self.current
+        if solution is None:
+            return
+        self.solution_box.current(number)
+        last = len(solution.found.steps) - 1
+        self.slider.configure(to=max(last, 1))
+        self.step = 0
+        self.slider.set(0)
+        self._refresh()
+
+    def _slider(self, value):
+        solution = self.current
+        if solution is None:
+            return
+        step = max(0, min(len(solution.found.steps) - 1, int(round(float(value)))))
+        if step != self.step:
+            self.step = step
+            self._show_step()
+
+    def move(self, change):
+        solution = self.current
+        if solution is None:
+            return
+        self.step = max(0, min(len(solution.found.steps) - 1, self.step + change))
+        self.slider.set(self.step)
+        self._show_step()
+
+    def play(self):
+        if self._playing is not None:
+            self._stop_playing()
+            return
+        if self.current is None:
+            return
+        if self.step >= len(self.current.found.steps) - 1:
+            self.step = -1
+        self.play_button.configure(text="Pause")
+        self._tick()
+
+    def _tick(self):
+        solution = self.current
+        if solution is None or self.step >= len(solution.found.steps) - 1:
+            self._stop_playing()
+            return
+        self.move(1)
+        self._playing = self.root.after(1600, self._tick)
+
+    def _stop_playing(self):
+        if self._playing is not None:
+            self.root.after_cancel(self._playing)
+        self._playing = None
+        self.play_button.configure(text="Play")
+
+    def _refresh(self):
+        self.draw_given()
+        self._show_step()
+        self.draw_response()
+        self.draw_result()
+
+    def _show_step(self):
+        self.draw_flow()
+        self.draw_step()
+        self.draw_distances()
+        self._fill_explanation()
+
+    def _fill_explanation(self):
+        text, solution = self.explain, self.current
+        text.configure(state=tk.NORMAL)
+        text.delete("1.0", tk.END)
+        self.table.delete(*self.table.get_children())
+        self.used.delete("all")
+        self.step_label.configure(text="")
+        if solution is None:
+            text.insert(tk.END, "The steps appear here after the reconstruction (F5).\n", "muted")
+            text.configure(state=tk.DISABLED)
+            return
+        found = solution.found
+        step = found.steps[self.step]
+        self.step_label.configure(text=f"Picture {self.step + 1} of {len(found.steps)}")
+        x = 2
+        for label, on in (("Amplitudes: response", step.amplitudes), ("Times: eikonals", step.times)):
+            width = 8 * len(label) + 14
+            self.used.create_rectangle(x, 3, x + width, 24, fill="#e0f2f1" if on else "#f2f4f7", outline="")
+            self.used.create_text(x + width / 2, 13, text=label, font=SMALL, fill=FOUND if on else LINE)
+            x += width + 8
+        text.insert(tk.END, step.title + "\n", "title")
+        for line in step.lines:
+            text.insert(tk.END, line + "\n")
+        if step.table:
+            last = step.first + max(len(v) for v in step.table.values()) - 1
+            text.insert(tk.END, f"Pulses F(k) through the unknown part, k = {step.first} … {last} (connections of length "
+                                "(k+2)h):\n", "muted")
+            for (a, b), values in list(step.table.items())[:21]:
+                text.insert(tk.END, f"F({a},{b}): {', '.join(values)}\n", "table")
+        if self.step == len(found.steps) - 1:
+            passed = all(c.passed for c in solution.checks)
+            text.insert(tk.END, "\nThe graph is complete. " + ("Its response is the given one (see the Result tab)."
+                                                              if passed else "A CHECK FAILED, see the Result tab.") + "\n")
+        text.configure(state=tk.DISABLED)
+        opened = found.open[self.step]
+        rows = [v for v in found.birth if v in found.distance and found.birth[v] <= self.step]
+        for v in sorted(rows, key=graphs._natural):
+            distances = "  ".join(f"{g}: {self.run.measure(t)}" for g, t in zip(self.run.boundary, found.distance[v]))
+            self.table.insert("", tk.END, values=(v, found.valence[v], opened.get(v, 0), distances),
+                              tags=("new",) if found.birth[v] == self.step else ())
+
+    # ------------------------------------------------------------------ pictures
+    def _boundary_radius(self):
+        return 4.5
+
+    def _polyline(self, canvas, points, frame, **options):
+        flat = [c for p in points for c in frame(p)]
+        if len(flat) >= 4:
+            canvas.create_line(*flat, **options)
+
+    def _label(self, canvas, line, frame, text, color=INK, away=11):
+        x, y = label_point([frame(p) for p in line], away)
+        canvas.create_text(x, y, text=text, font=SMALL, fill=color)
+
+    def _name(self, canvas, v, positions, lines, frame, text, color=INK, font=BOLD):
+        """The name is put into the widest gap between the edges at the vertex."""
+        x, y = frame(positions[v])
+        angles = []
+        for (a, b, _), line in lines:
+            points = [frame(p) for p in line]
+            if a == v:
+                q = part(points, 0, 0.12)[-1]
+                angles.append(math.atan2(q[1] - y, q[0] - x))
+            if b == v:
+                q = part(points, 0.88, 1)[0]
+                angles.append(math.atan2(q[1] - y, q[0] - x))
+        angles.sort()
+        gaps = [((angles[(k + 1) % len(angles)] - a) % (2 * math.pi) or 2 * math.pi, a) for k, a in enumerate(angles)]
+        width, start = max(gaps) if gaps else (2 * math.pi, 0)
+        angle = start + width / 2
+        distance = 15 + 2.5 * len(text) * abs(math.cos(angle))
+        canvas.create_text(x + distance * math.cos(angle), y + distance * math.sin(angle), text=text, font=font, fill=color)
+
+    def draw_given(self):
+        canvas = self.graph_canvas
+        canvas.delete("all")
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        if width < 50:
+            return
+        if self.given_response is not None:
+            canvas.create_text(width / 2, height / 2, text="Only the response is given.\nPress Reconstruct (F5).", font=TITLE,
+                               fill=MUTED, justify="center")
+            return
+        if not self.edges:
+            canvas.create_text(width / 2, height / 2, text="Type edges in the Setup panel or choose an example.", font=FONT, fill=MUTED)
+            return
+        edges = self._integer_edges()
+        lines = curves(edges, self.positions)
+        frame = self._transform or Frame2D([p for line in lines for p in line], (0, 0, width, height), 70)
+        if self._drag is None:
+            frame = Frame2D([p for line in lines for p in line], (0, 0, width, height), 70)
+            self._frame = frame
+        chosen = set(self.edge_list.curselection())
+        try:
+            hidden = set(graphs.hidden_vertices(edges))
+        except (ValueError, KeyError):
+            hidden = set()
+        count = graphs.valences(edges)
+        for i, ((a, b, _), line) in enumerate(zip(edges, lines)):
+            self._polyline(canvas, line, frame, fill="#1d4ed8" if i in chosen else BOUNDARY, width=3 if i in chosen else 2)
+            self._label(canvas, line, frame, self.edges[i][3])
+        for v in count:
+            x, y = frame(self.positions[v])
+            r = self._boundary_radius() if count[v] == 1 else 6.5
+            color = "white" if count[v] == 1 else NEW if v in hidden else FOUND
+            canvas.create_oval(x - r, y - r, x + r, y + r, fill=color, outline=BOUNDARY if count[v] == 1 else color, width=2)
+            if v in self._picked:
+                canvas.create_oval(x - 11, y - 11, x + 11, y + 11, outline="#1d4ed8", width=2)
+            self._name(canvas, v, self.positions, list(zip(edges, lines)), frame, v)
+        self._legend(canvas, 14, height - 16, (("white", BOUNDARY, "boundary vertex"), (FOUND, FOUND, "interior vertex"),
+                                               (NEW, NEW, "hidden vertex (nothing attached)")))
+
+    @staticmethod
+    def _legend(canvas, x, y, items):
+        for fill, outline, text in items:
+            canvas.create_oval(x, y - 4, x + 8, y + 4, fill=fill, outline=outline, width=2)
+            item = canvas.create_text(x + 14, y, text=text, anchor="w", font=SMALL, fill=MUTED)
+            x = canvas.bbox(item)[2] + 18
+
+    def _vertex_at(self, event):
+        if not self.edges or self.given_response is not None:
+            return None
+        best = None
+        for v, p in self.positions.items():
+            x, y = self._frame(p)
+            d = math.hypot(x - event.x, y - event.y)
+            if d < 14 and (best is None or d < best[0]):
+                best = (d, v)
+        return best[1] if best else None
+
+    def _press(self, event):
+        self._drag = self._vertex_at(event)
+        self._moved = False
+        self._transform = getattr(self, "_frame", None)
+
+    def _move_vertex(self, event):
+        if self._drag is not None:
+            self._moved = True
+            self.positions[self._drag] = self._transform.back(event.x, event.y)
+            self.draw_given()
+
+    def _release(self, _event):
+        v, self._drag, self._transform = self._drag, None, None
+        if v is not None and not self._moved:
+            self._picked = (self._picked + [v])[-2:]
+            if len(self._picked) == 1:
+                self.a_var.set(v)
+                self.b_var.set("")
+            else:
+                self.b_var.set(v)
+                self.a_var.set(self._picked[0])
+        elif v is None:
+            self._picked = []
+        if v is not None and self._moved and self.run is not None:
+            self.found_positions = _Positions(self)
+            self.draw_step()
+            self.draw_result()
+        self.draw_given()
+        if len(self._picked) == 2:
+            self._picked = []
+
+    def draw_flow(self):
+        canvas, solution = self.flow, self.current
+        canvas.delete("all")
+        width = canvas.winfo_width()
+        if width < 50:
+            return
+        kinds = [s.kind for s in solution.found.steps] if solution else []
+        now = kinds[self.step] if kinds else None
+        before = set(kinds[:self.step]) if kinds else set()
+        gap = 16
+        size = (width - 20 - gap * (len(FLOW) - 1)) / len(FLOW)
+        self._flow_boxes = []
+        for k, (kind, text) in enumerate(FLOW):
+            x = 10 + k * (size + gap)
+            fill, ink, line = ("#fef3e2", "#92400e", NEW) if kind == now else (
+                ("#e0f2f1", FOUND, "#99d5cf") if kind in before else ("#f9fafb", LINE if solution else MUTED, FAINT))
+            canvas.create_rectangle(x, 8, x + size, 58, fill=fill, outline=line, width=2 if kind == now else 1)
+            canvas.create_text(x + size / 2, 33, text=text, font=SMALL, fill=ink, justify="center")
+            if k:
+                canvas.create_line(x - gap + 2, 33, x - 2, 33, fill=LINE, arrow=tk.LAST, arrowshape=(6, 7, 3))
+            self._flow_boxes.append((x, x + size, kind))
+
+    def _flow_hover(self, event):
+        kind = next((k for a, b, k in getattr(self, "_flow_boxes", []) if a <= event.x <= b), None)
+        self._flow_tip(kind)
+
+    def _flow_tip(self, kind):
+        if kind == getattr(self, "_tip_kind", None):
+            return
+        self._tip_kind = kind
+        window = getattr(self, "_tip", None)
+        if window is not None:
+            window.destroy()
+            self._tip = None
+        if kind is not None:
+            x = next(a for a, _, k in self._flow_boxes if k == kind)
+            self._tip = tk.Toplevel(self.flow)
+            self._tip.wm_overrideredirect(True)
+            self._tip.wm_geometry(f"+{int(self.flow.winfo_rootx() + x)}+{self.flow.winfo_rooty() + 64}")
+            tk.Label(self._tip, text=FLOW_TIPS[kind], background="#fffbe6", relief="solid", borderwidth=1, justify="left",
+                     wraplength=340, padx=6, pady=3).pack()
+
+    def draw_step(self):
+        canvas, solution = self.step_canvas, self.current
+        canvas.delete("all")
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        if width < 50:
+            return
+        if solution is None:
+            text = ("Press Reconstruct (F5)." if self.run is None else
+                    "The search was stopped." if self.run.status == "stopped" else "There is no such graph.")
+            canvas.create_text(width / 2, height / 2, text=text, font=FONT, fill=MUTED)
+            return
+        found, now, positions = solution.found, self.step, self.found_positions[self.solution]
+        lines = curves(found.edges, positions)
+        frame = Frame2D([p for line in lines for p in line], (0, 24, width, height - 44), 64)
+        known = 0
+        for (a, b, n), line, births, inner in zip(found.edges, lines, found.pieces, found.points):
+            screen = [frame(p) for p in line]
+            for k, birth in enumerate(births):
+                if birth <= now:
+                    known += 1
+                    points = part(screen, k / n, (k + 1) / n)
+                    canvas.create_line(*[c for p in points for c in p], fill=NEW if birth == now else FOUND,
+                                       width=4 if birth == now else 3, capstyle=tk.ROUND)
+            for k, birth in enumerate(births):                      # open edges of the found vertices
+                ends = [(k / n, 1) if (k == 0 and found.birth[a] <= now) or (k > 0 and inner[k - 1] <= now) else None,
+                        ((k + 1) / n, -1) if (k == n - 1 and found.birth[b] <= now) or (k < n - 1 and inner[k] <= now) else None]
+                if birth <= now:
+                    continue
+                total = sum(math.dist(p, q) for p, q in zip(screen, screen[1:])) or 1
+                reach = min(34 / total, 0.42 if n > 1 else 0.3)
+                for end in ends:
+                    if end:
+                        t, side = end
+                        points = part(screen, t, t + reach) if side > 0 else part(screen, t - reach, t)
+                        canvas.create_line(*[c for p in points for c in p], fill=OPEN, width=2, dash=(4, 4))
+            if all(birth <= now for birth in births):
+                last = max(births)
+                self._label(canvas, line, frame, self.run.measure(n), NEW if last == now else INK, 13)
+            for k, birth in enumerate(inner):
+                if birth <= now:
+                    x, y = part(screen, (k + 1) / n, (k + 1) / n)[0]
+                    canvas.create_oval(x - 2.5, y - 2.5, x + 2.5, y + 2.5, fill="white", outline=NEW if birth == now else FOUND)
+        step = found.steps[now]
+        everything = list(zip(found.edges, lines))
+        for v, birth in found.birth.items():
+            if birth > now:
+                continue
+            x, y = frame(positions[v])
+            if v in self.run.boundary:
+                canvas.create_oval(x - 4.5, y - 4.5, x + 4.5, y + 4.5, fill="white", outline=BOUNDARY, width=2)
+                self._name(canvas, v, positions, everything, frame, v, BOUNDARY, FONT)
+                continue
+            color = NEW if birth == now else FOUND
+            canvas.create_oval(x - 7, y - 7, x + 7, y + 7, fill=color, outline="white", width=1)
+            self._name(canvas, v, positions, everything, frame, v, color)
+        if step.contact:
+            state = found.state
+            a, b, length = step.contact
+            a, b = state.names[a], state.names[b]
+            if a in positions and b in positions and a != b:
+                p, q = frame(positions[a]), frame(positions[b])
+                mx, my = (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
+                nx, ny = -(q[1] - p[1]), q[0] - p[0]
+                norm = math.hypot(nx, ny) or 1
+                mx, my = mx + 26 * nx / norm, my + 26 * ny / norm
+                canvas.create_line(*p, mx, my, *q, smooth=True, fill=NEW, width=2, dash=(6, 5))
+                canvas.create_oval(mx - 11, my - 11, mx + 11, my + 11, fill="white", outline=NEW, width=2, dash=(3, 3))
+                canvas.create_text(mx, my, text="?", font=BOLD, fill=NEW)
+        total = sum(e[2] for e in found.edges)
+        canvas.create_text(14, 18, anchor="w", font=BOLD, fill=INK, text="Graph found so far")
+        canvas.create_text(width - 14, 18, anchor="e", font=SMALL, fill=MUTED,
+                           text=f"length found: {self.run.measure(known)} of {self.run.measure(total)}")
+        canvas.create_rectangle(14, 32, width - 14, 36, fill=FAINT, outline="")
+        canvas.create_rectangle(14, 32, 14 + (width - 28) * known / total, 36, fill=FOUND, outline="")
+        self._legend(canvas, 14, height - 16, ((NEW, NEW, "found in this step"), (FOUND, FOUND, "found before"),
+                                               ("white", BOUNDARY, "boundary")))
+        x = width - 150
+        if width > 520:
+            canvas.create_line(x, height - 16, x + 26, height - 16, fill=OPEN, width=2, dash=(4, 4))
+            canvas.create_text(x + 32, height - 16, text="open edge", anchor="w", font=SMALL, fill=MUTED)
+
+    def draw_response(self):
+        canvas = self.response_canvas
+        canvas.delete("all")
+        run = self.run or self.given_response
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        if width < 50:
+            return
+        if run is None:
+            self.response_note.configure(text="")
+            canvas.create_text(width / 2, height / 2, text="The response is computed when the reconstruction starts (F5).",
+                               font=FONT, fill=MUTED)
+            return
+        if self.source.get() not in run.boundary:
+            self.source_box.configure(values=run.boundary)
+            self.source.set(run.boundary[0])
+        source, names = self.source.get(), run.boundary
+        self.response_note.configure(text=f"{len(run.pulses)} pulses per pair determine the vertex space; bars: given response"
+                                          + (", rings: graph found" if self.current else ""))
+        again = None
+        if self.current is not None:
+            again = graphs.pulses(self.current.found.edges, names, len(run.pulses))
+        rows = len(names)
+        top, bottom, x0, x1 = 16, 40, 70, width - 24
+        size = (height - top - bottom) / rows
+        largest = max((abs(float(row[g, source])) for row in run.pulses for g in names), default=1) or 1
+        count = len(run.pulses)
+        place = lambda j: x0 + (x1 - x0) * (j + 0.5) / count
+        for r, g in enumerate(names):
+            middle = top + size * (r + 0.5)
+            scale = 0.4 * size / largest
+            canvas.create_text(12, middle, text=f"{source} → {g}", anchor="w", font=BOLD, fill=INK)
+            canvas.create_line(x0, middle, x1, middle, fill=LINE)
+            for j, row in enumerate(run.pulses):
+                value = row[g, source]
+                x = place(j)
+                if value:
+                    y = middle - float(value) * scale
+                    canvas.create_line(x, middle, x, y, fill="#1d4ed8", width=max(2, min(6, (x1 - x0) / count * 0.35)))
+                if again is not None:
+                    other = again[j][g, source]
+                    if value or other:
+                        y = middle - float(other) * scale
+                        ok = other == value
+                        canvas.create_oval(x - 4, y - 4, x + 4, y + 4, outline=FOUND if ok else BAD, width=2)
+                if value and (x1 - x0) / count > 34 and size > 70:
+                    y = middle - float(value) * scale
+                    canvas.create_text(x, y + (-12 if value > 0 else 12), text=str(value), font=("TkDefaultFont", 8), fill=MUTED)
+        every = max(1, math.ceil(count * 34 / (x1 - x0)))
+        for j in range(0, count, every):
+            canvas.create_text(place(j), height - 26, text=run.measure(j + 1), font=SMALL, fill=MUTED)
+        canvas.create_text(x1, height - 10, text="time", anchor="e", font=SMALL, fill=MUTED)
+
+    def draw_distances(self):
+        canvas, solution = self.distance_canvas, self.current
+        canvas.delete("all")
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        if width < 50:
+            return
+        if solution is None:
+            canvas.create_text(width / 2, height / 2, text="The distances appear here after the reconstruction (F5).", font=FONT, fill=MUTED)
+            return
+        found, run = solution.found, self.run
+        names = run.boundary
+        largest = max(max(t) for _, _, _, t in found.everything)
+        canvas.create_text(16, 20, anchor="w", font=BOLD, fill=INK,
+                           text=f"Eikonal coordinates of the vertices found up to step {self.step + 1}")
+        canvas.create_text(16, 40, anchor="w", font=SMALL, fill=MUTED, text="On every axis: the time at which the wave from "
+                           "this boundary vertex first reaches the vertex, i.e. its distance. Small dots: points of the edges.")
+        x0, x1, top = 90, width - 40, 76
+        size = min(150, (height - top - 40) / len(names))
+        place = lambda t: x0 + (x1 - x0) * t / (largest + 0.5)
+        points = [point for point in found.everything if point[0] <= self.step]
+        for k, g in enumerate(names):
+            y = top + size * (k + 0.7)
+            canvas.create_text(16, y, text=g, anchor="w", font=BOLD, fill=BOUNDARY)
+            canvas.create_line(x0, y, x1, y, fill=LINE, arrow=tk.LAST)
+            for t in range(0, largest + 1, max(1, largest // 20 + 1)):
+                canvas.create_line(place(t), y - 3, place(t), y + 3, fill=LINE)
+                canvas.create_text(place(t), y + 14, text=run.measure(t) if t else "0", font=SMALL, fill=MUTED)
+            stacks = {}
+            for birth, valence, name, t in points:
+                color = NEW if birth == self.step else FOUND
+                x = place(t[k])
+                if valence == 2:
+                    canvas.create_oval(x - 2.5, y - 2.5, x + 2.5, y + 2.5, fill="white", outline=color)
+                    continue
+                level = stacks.get(t[k], 0)
+                stacks[t[k]] = level + 1
+                h = y - 12 - 15 * level
+                canvas.create_oval(x - 5, h - 5, x + 5, h + 5, fill=color, outline="")
+                canvas.create_text(x + 9, h, text=name, anchor="w", font=SMALL, fill=color)
+
+    def draw_result(self):
+        canvas, run, solution = self.result_canvas, self.run, self.current
+        canvas.delete("all")
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        text = self.result_text
+        text.configure(state=tk.NORMAL)
+        text.delete("1.0", tk.END)
+        if run is None or width < 50:
+            if width >= 50:
+                canvas.create_text(width / 2, height / 2, text="The comparison appears here after the reconstruction (F5).",
+                                   font=FONT, fill=MUTED)
+            text.configure(state=tk.DISABLED)
+            return
+        half = width / 2
+        any_groups = any(p is not None and p.groups for p in (run.picture, solution.picture if solution else None))
+        self.glue_box.configure(state=tk.NORMAL if any_groups else tk.DISABLED)
+        glued = self.glued.get() and any_groups
+        canvas.create_line(half, 16, half, height - 16, fill=FAINT)
+        if run.edges is not None:
+            canvas.create_text(16, 18, anchor="w", font=BOLD, fill=INK, text="Given graph" + (", glued" if glued else ""))
+            self._draw_compared(canvas, run.edges, self.positions, run.picture, (0, 24, half, height - 8), glued=glued)
+        else:
+            canvas.create_text(half / 2, height / 2, font=FONT, fill=MUTED, text="Only the response was given.")
+        if solution is not None:
+            number = f" {self.solution + 1} of {len(run.solutions)}" if len(run.solutions) > 1 else ""
+            canvas.create_text(half + 16, 18, anchor="w", font=BOLD, fill=INK, text="Graph found" + number + (", glued" if glued else ""))
+            names = {v: f"{v} = {w}" for v, w in (solution.isometry or {}).items() if v not in run.boundary and v != w}
+            self._draw_compared(canvas, solution.found.edges, self.found_positions[self.solution], solution.picture,
+                                (half, 24, width, height - 8), names, glued)
+            text.insert(tk.END, RELATION[solution.relation] + "\n", "head")
+            for check in solution.checks:
+                text.insert(tk.END, "✓ " if check.passed else "✗ ", "good" if check.passed else "bad")
+                text.insert(tk.END, check.text + ".\n")
+        else:
+            canvas.create_text(half * 1.5, height / 2, font=FONT, fill=MUTED,
+                               text="Stopped." if run.status == "stopped" else "There is no such graph.")
+        text.insert(tk.END, search_text(run) + "\n", "head")
+        text.insert(tk.END, theorem_text(run) + "\n")
+        p, S = run.picture, run.space
+        if p is not None and S is not None:
+            text.insert(tk.END, f"Vertex space: dimension {S.N}. The given graph has {p.size} vertices after the division into "
+                                f"pieces of length {number_text(run.h)}, with {p.distinct} different vectors.\n", "muted")
+        s = run.stats
+        text.insert(tk.END, f"Search: points passed in Step 2: {s.passed}; partial graphs in Step 4: {s.partial}, contradictions: {s.rejected}, "
+                            f"repetitions skipped: {s.repeated}; time {run.seconds:.1f} s.\n", "muted")
+        text.configure(state=tk.DISABLED)
+
+    def _draw_compared(self, canvas, edges, positions, picture, box, names=None, glued=False):
+        if glued:                                             # the reduced graph; its new vertices are q1, q2, ...
+            fresh, rename = {}, lambda v: fresh.setdefault(v, f"q{len(fresh) + 1}") if isinstance(v, tuple) else v
+            edges = [(rename(a), rename(b), n) for a, b, n in picture.reduced]
+            ends = {v: p for v, p in positions.items() if v in self.run.boundary} if len(self.run.boundary) > 1 else {}
+            positions, picture = layout(edges, fixed=ends, previous=positions), None
+        lines = curves(edges, positions)
+        frame = Frame2D([p for line in lines for p in line], box, 60)
+        count = graphs.valences(edges)
+        for (a, b, n), line in zip(edges, lines):
+            self._polyline(canvas, line, frame, fill=BOUNDARY, width=2)
+            self._label(canvas, line, frame, self.run.measure(n))
+        for v in count:
+            x, y = frame(positions[v])
+            r = 4.5 if count[v] == 1 else 6.5
+            canvas.create_oval(x - r, y - r, x + r, y + r, fill="white" if count[v] == 1 else FOUND,
+                               outline=BOUNDARY if count[v] == 1 else FOUND, width=2)
+            self._name(canvas, v, positions, list(zip(edges, lines)), frame, (names or {}).get(v, v))
+        for k, group in enumerate(picture.groups if picture else ()):
+            color = GROUPS[k % len(GROUPS)]
+            for v in group:
+                if isinstance(v, tuple):
+                    i, j = v
+                    x, y = frame(part(lines[i], j / edges[i][2], j / edges[i][2])[0])
+                else:
+                    x, y = frame(positions[v])
+                canvas.create_oval(x - 9, y - 9, x + 9, y + 9, outline=color, width=2)
+        if picture and picture.groups:
+            canvas.create_text(box[0] + 16, box[3] - 8, anchor="w", font=SMALL, fill=MUTED,
+                               text="Rings of one colour: points with equal waves, which can be glued.")
+
+    # ------------------------------------------------------------------ help
+    def show_guide(self):
+        window = tk.Toplevel(self.root)
+        window.title("Guide and the procedure")
+        window.geometry("860x700")
+        text = tk.Text(window, wrap="word", font=FONT, padx=14, pady=10)
+        scroll = ttk.Scrollbar(window, orient=tk.VERTICAL, command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        text.pack(fill=tk.BOTH, expand=True)
+        text.insert("1.0", GUIDE)
+        text.configure(state=tk.DISABLED)
+
+    def show_about(self):
+        window = tk.Toplevel(self.root)
+        window.title(f"About {version.APP_NAME}")
+        window.resizable(False, False)
+        window.transient(self.root)
+        frame = ttk.Frame(window, padding=16)
+        frame.pack()
+        ttk.Label(frame, text=version.APP_NAME, font=TITLE).pack(anchor="w")
+        ttk.Label(frame, text=f"Version {version.__version__}").pack(anchor="w", pady=(0, 8))
+        ttk.Label(frame, text=version.DESCRIPTION, wraplength=420).pack(anchor="w")
+        ttk.Label(frame, text="Method: " + version.ARTICLE, wraplength=420).pack(anchor="w", pady=(4, 10))
+        ttk.Label(frame, text=version.CREDITS).pack(anchor="w")
+        link = tk.Label(frame, text=version.AUTHOR_LINK_TEXT, fg="#1d4ed8", cursor="hand2", font=("TkDefaultFont", 10, "underline"))
+        link.pack(anchor="w")
+        link.bind("<Button-1>", lambda _e: webbrowser.open(version.AUTHOR_URL))
+        ttk.Button(frame, text="Close", command=window.destroy).pack(anchor="e", pady=(12, 0))
+
+
+def launch():
+    root = tk.Tk()
+    ReconstructionGUI(root)
+    root.mainloop()

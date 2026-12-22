@@ -1,0 +1,177 @@
+"""Tests: the examples of the article and its complete enumerations of small graphs (Section 8).
+
+    python -m commensurable.tests            examples, random graphs, the enumeration |Gamma| = 1, p = 2
+    python -m commensurable.tests --full     all the five enumerations of the article (several minutes)
+"""
+import itertools
+import sys
+import time
+from fractions import Fraction
+
+from . import graphs
+from .examples import EXAMPLES, random_graph
+from .procedure import Run, from_graph, from_response, load_edges, reconstruct, response_to_dict
+
+# |Gamma|, p: graphs, visible after gluing, not visible, found by Steps 1-3 only; all of them are found
+TABLE = {(1, 2): (1005, 939, 66, 391), (2, 2): (2422, 2380, 42, 1966), (3, 2): (4388, 4376, 12, 4182),
+         (2, 3): (22990, 22678, 312, 14362), (3, 3): (32558, 32498, 60, 28902)}
+
+
+def enumeration(boundary, interior, longest=3, total=9, parallel=2):
+    """Connected graphs with all interior valences >= 3, at most two parallel edges, with their labellings."""
+    for p in range(1, interior + 1):
+        pairs = [(i, j) for i in range(p) for j in range(i, p)]
+
+        def inner(k, used, chosen):
+            if k == len(pairs):
+                yield chosen
+                return
+            for count in range(parallel + 1):
+                for lengths in itertools.combinations_with_replacement(range(1, longest + 1), count):
+                    if used + sum(lengths) <= total:
+                        yield from inner(k + 1, used + sum(lengths), chosen + [(pairs[k], n) for n in lengths])
+
+        for core in inner(0, 0, []):
+            for places in itertools.product(range(p), repeat=boundary):
+                valence = [0] * p
+                for (i, j), _ in core:
+                    valence[i] += 1
+                    valence[j] += 1
+                for v in places:
+                    valence[v] += 1
+                if min(valence) < 3:
+                    continue
+                group = list(range(p))
+                for (i, j), _ in core:
+                    a, b = group[i], group[j]
+                    group = [a if g == b else g for g in group]
+                if len(set(group)) > 1:
+                    continue
+                for lengths in itertools.product(range(1, longest + 1), repeat=boundary):
+                    if sum(n for _, n in core) + sum(lengths) <= total:
+                        yield ([(f"v{i}", f"v{j}", n) for (i, j), n in core]
+                               + [(f"g{k + 1}", f"v{v}", n) for k, (v, n) in enumerate(zip(places, lengths))])
+
+
+def data_of(edges):
+    boundary = graphs.boundary_of(edges)
+    count = graphs.pulse_count(sum(e[2] for e in edges))
+    return Run(h=Fraction(1), boundary=boundary, edges=edges, pulses=graphs.pulses(edges, boundary, count))
+
+
+def check_solutions(run):
+    for solution in run.solutions:
+        assert all(c.passed for c in solution.checks), (run.edges, [c.text for c in solution.checks if not c.passed])
+        reduced = [(str(a), str(b), n) for a, b, n in solution.picture.reduced]
+        assert graphs.pulses(reduced, run.boundary, len(run.pulses)) == run.pulses       # Proposition 8
+        found = solution.found
+        assert all(len(p) == e[2] and len(q) == e[2] - 1 for e, p, q in zip(found.edges, found.pieces, found.points))
+        assert not any(found.open[-1].values())
+    if run.picture is not None and run.picture.accessible:                                # Theorem 3
+        first = run.solutions[0]
+        assert first.relation == "isometric" and {s.kind for s in first.found.steps} <= {"R1", "P", "C"}, run.edges
+
+
+def test_examples():
+    numbers = {"triangle, no hidden vertices (Section 5.4)": 1, "main example of the article (Figure 1)": 1, "tree": 1}
+    for name, data in EXAMPLES.items():
+        run = reconstruct(from_graph(load_edges(data)), wanted=None)
+        check_solutions(run)
+        assert run.complete and any(s.relation == "isometric" for s in run.solutions), name
+        assert len(run.solutions) == numbers.get(name, len(run.solutions)), (name, len(run.solutions))
+        if "Section 5.6" in name:
+            assert len(run.solutions) == 3
+            assert {s.relation for s in run.solutions} == {"different", "gluing", "isometric"}
+
+
+def test_hidden():
+    """Random graphs with hidden vertices, found again without knowing them."""
+    for seed in range(12):
+        run = reconstruct(from_graph(load_edges(random_graph(5, 2, 4, 4, seed))))
+        assert run.solutions and run.picture.hidden
+        check_solutions(run)
+
+
+def test_completeness():
+    """All the enumerated graphs with one response are found from this response (brute force)."""
+    classes = {}
+    for edges in enumeration(1, 2, total=8):
+        run = data_of(edges)
+        key = (sum(e[2] for e in edges), str([sorted(row.items()) for row in run.pulses]))
+        classes.setdefault(key, []).append(edges)
+    for members in classes.values():
+        run = reconstruct(data_of(members[0]), wanted=None)
+        check_solutions(run)
+        assert run.complete
+        for edges in members:
+            assert any(graphs.isometry(edges, s.found.edges) is not None for s in run.solutions), edges
+
+
+def test_response_only():
+    run = from_graph(load_edges(EXAMPLES["main example of the article (Figure 1)"]))
+    again = reconstruct(from_response(response_to_dict(run)))
+    check_solutions(again)
+    assert graphs.isometry(again.solutions[0].found.edges, run.edges) is not None
+
+
+def test_random_generator():
+    """Random graphs have the numbers asked for; large numbers are possible; impossible ones are refused."""
+    for seed, (interior, boundary, cycles) in enumerate(((1, 1, 1), (1, 3, 0), (4, 6, 0), (5, 1, 3), (7, 9, 0), (12, 2, 9), (30, 40, 25),
+                                                         (3000, 700, 1200))):
+        edges = [(e["a"], e["b"], int(e["length"])) for e in random_graph(interior, boundary, cycles, 50, seed)["edges"]]
+        graphs.check(edges)
+        count = graphs.valences(edges)
+        assert len(graphs.boundary_of(edges)) == boundary and len(count) == interior + boundary
+        assert len(edges) - len(count) + 1 == cycles and all(n == 1 or n >= 3 for n in count.values())
+    try:
+        random_graph(5, 2, 2, 3)
+    except ValueError:
+        return
+    raise AssertionError("an impossible random graph was made")
+
+
+def test_random_accessible():
+    for seed in range(12):
+        run = reconstruct(from_graph(load_edges(random_graph(5, 5, 3, 4, seed))))
+        assert run.picture.accessible
+        check_solutions(run)
+
+
+def test_lengths():
+    h, n = graphs.common_step([graphs.parse_length(x) for x in ("0.4", "3/5", "1")])
+    assert (h, n) == (Fraction(1, 5), [2, 3, 5])
+    h, n = graphs.common_step([graphs.parse_length(x) for x in ("sqrt(2)", "3√2/2")])
+    assert n == [2, 3]
+    try:
+        graphs.common_step([graphs.parse_length("1"), graphs.parse_length("sqrt(2)")])
+    except graphs.GraphError:
+        return
+    raise AssertionError("incommensurable lengths were accepted")
+
+
+def test_enumeration(boundary, interior):
+    row = [0] * 4
+    for edges in enumeration(boundary, interior):
+        run = reconstruct(data_of(edges))
+        assert run.solutions, edges
+        check_solutions(run)
+        row[0] += 1
+        row[2 - run.picture.visible_after_gluing] += 1
+        row[3] += run.stats.partial == 0
+    assert tuple(row) == TABLE.get((boundary, interior), tuple(row)), (row, TABLE[boundary, interior])
+    return row
+
+
+def main():
+    full = "--full" in sys.argv[1:]
+    tests = [(test_lengths, ()), (test_random_generator, ()), (test_examples, ()), (test_response_only, ()), (test_random_accessible, ()),
+             (test_hidden, ()), (test_completeness, ())]
+    tests += [(test_enumeration, key) for key in TABLE if full or key == (1, 2)]
+    for test, arguments in tests:
+        started = time.time()
+        result = test(*arguments)
+        print(f"ok   {test.__name__}{arguments if arguments else ''}  {time.time() - started:.1f} s  {result or ''}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

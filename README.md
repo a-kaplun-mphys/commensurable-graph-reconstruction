@@ -1,0 +1,134 @@
+# Commensurable Graph Reconstruction
+
+Supplementary software of the article
+
+> A. Kaplun. *Reconstruction of Kirchhoff graphs with commensurable edge lengths from the boundary response
+> and the eikonal algebra.*
+
+The project contains
+
+* a program with a window which carries out the procedure of the article step by step for any graph with commensurable edge lengths;
+* the scripts in [`article/`](article/README.md), which reproduce all the numbers, tables and examples of the article and check its statements
+  numerically.
+
+**Input:** a metric graph with commensurable edge lengths, or only its boundary response.
+**Output:** a Kirchhoff graph with the same boundary and exactly the same response, and how it was found.
+
+The program computes the response of the given graph. After that it uses only the response; the graph is looked
+at again in the final comparison.
+
+## The procedure
+
+All the lengths are multiples of a step h, which is found automatically. The response is a list of pulses at
+the times h, 2h, …, 2|Ω| + h.
+
+| Step | What is done | In the article |
+|---|---|---|
+| 1 | The pulses give the space H with the operator A (the random walk on the graph divided into pieces of length h), one vector c_γ for every boundary vertex, and the total length. A vertex v is a vector of norm squared 1/valence. | Sections 4, 5.1 |
+| 2, passing | A found vertex with one open edge: the rest of its equation ν A α_v = Σ m α_w is the vector of the next vertex. | Section 5.2 |
+| 3, closing | The numbers F(k), pulses between found vertices through the unknown part. If all of them are explained by edges, these are the last edges. | Section 5.4 |
+| 4, layers | Hidden vertices. The unknown part is built outwards in layers: the layer j contains the points at the distance j·h from the found vertices. | Section 5.5 |
+
+The response gives the amplitudes (vectors, valences, tests); the eikonals give the times (distances to the
+boundary, and which pulses have already returned from a layer). All the arithmetic is exact.
+
+### The search in layers (Step 4)
+
+The pulses F(2j−2) and F(2j−1) go j steps into the unknown part and back, so they depend only on the first j
+layers. The first of them tests the new vertices (their valences and their edges to the previous layer), the second
+one the edges inside the layer. So a wrong choice is dropped at once instead of after all the lengths have been
+guessed. To save time, choices are excluded while the layer is being composed, independent parts of a layer are solved
+separately, and partial graphs which differ only by an isomorphism are considered once.
+
+### What is guaranteed
+
+* Every graph found has the given response (Theorem 1). The program also checks this by computing the response
+  of the graph found, and checks the conditions (V1)–(V3) of Theorem 4.
+* **Find all graphs** runs the search to its end. Then *all* the Kirchhoff graphs with lengths that are multiples of h
+  and with the given response have been found (Theorem 1). If there is only one, the graph is determined by its
+  response in this class. No assumption on the graph is needed (it need not be visible from the boundary).
+* If every branching vertex of the cyclic part carries a tree or a boundary edge, Steps 1–3 suffice and the
+  graph is unique in this class (Theorem 3).
+* There is no limit on the number of the hidden vertices, but the time grows with it, above all if there are few
+  boundary vertices. The search can be stopped, or a time limit can be set; the program always says whether the
+  search was complete.
+
+## The window
+
+* **Setup**: examples, random graphs of any size, the list of edges (two vertex names and a length; loops and parallel edges are
+  allowed; vertices of valence one are the boundary). Lengths: `2`, `0.7`, `5/3`, `3*sqrt(2)`; their ratios
+  must be rational. **Reconstruct** (F5) finds one graph, **Find all graphs** all of them; **Stop** (Esc); time limit.
+* **Given graph**: the picture; vertices can be dragged. Hidden vertices are orange.
+* **Procedure**: the graph found so far, step by step (◀ ▶, slider, Play). Orange: found in this step; green: found before;
+  dashed: open edges. On the right: what was computed in the step, the numbers F(k), and the table of
+  the found vertices with valences and distances.
+* **Response**: the given pulses (bars) and those of the graph found (rings).
+* **Distances**: the eikonal coordinates of the found vertices.
+* **Result**: both graphs, the checks and what the theorems say. Rings of one colour mark points with equal waves;
+  *Glue the points with equal waves* shows the reduced graphs.
+* **Report**: everything as text.
+
+## Running from source
+
+Python 3.10 or newer.
+
+```bash
+python -m pip install -r requirements.txt
+python main.py                                       # the window
+python -m commensurable.procedure graph.json         # report on stdout
+python -m commensurable.procedure graph.json --all   # all the graphs with this response
+python -m commensurable.procedure --example "main example of the article (Figure 1)"
+python -m commensurable.tests                        # tests (about 10 s); --full: also the enumerations of the article
+```
+
+From other programs:
+
+```python
+from commensurable.procedure import from_graph, load_edges, reconstruct
+
+data = {"edges": [{"a": "g1", "b": "x", "length": "1"}, {"a": "x", "b": "x", "length": "4"}]}
+run = reconstruct(from_graph(load_edges(data)), wanted=None)      # wanted=1: stop at the first graph
+print(run.complete, [solution.found.edges for solution in run.solutions])
+```
+
+## Building the executable
+
+`build.bat` (Windows) or `python build_exe.py` after `python -m pip install -r requirements.txt -r requirements-build.txt`. The result is
+`dist/CommensurableReconstruction-<version>`, with the README and the change log. Every executable is tested once after it is built.
+
+## Files
+
+A graph file (the format of *Metric Graph Propagation*, the program for arbitrary graphs, is the same):
+
+```json
+{"edges": [{"a": "g1", "b": "x1", "length": "1"}, {"a": "x1", "b": "x1", "length": "4"}]}
+```
+
+A response file contains the step, the names of the boundary vertices and one matrix of pulses (receiver, source) for
+every time h, 2h, … up to 2|Ω| + h at least (**File → Save response** writes one):
+
+```json
+{"response": {"step": "1", "boundary": ["g1"], "pulses": [[["0"]], [["-1/3"]], [["8/9"]]]}}
+```
+
+## Contents
+
+| File | Purpose |
+|---|---|
+| `main.py` | entry point of the program |
+| `commensurable/graphs.py` | lengths and step, core and hidden vertices, isometry, the response (direct problem) |
+| `commensurable/exact.py` | exact numbers with square roots (for lengths like √2, 3√2) |
+| `commensurable/space.py` | the space of the vertices from the pulses, eikonal coordinates |
+| `commensurable/solver.py` | the procedure, Steps 1–4, with a record of every step |
+| `commensurable/layers.py` | the search in layers (Step 4) |
+| `commensurable/procedure.py` | one run, comparison and checks, report, command line |
+| `commensurable/drawing.py`, `gui.py` | pictures and the window |
+| `commensurable/examples.py` | examples and random graphs |
+| `commensurable/tests.py` | tests |
+| `article/` | computations of the article and their results |
+| `build_exe.py`, `build.bat`, `pyinstaller_hooks/` | the executable |
+
+## Credits
+
+Aleksandr Kaplun, 2026
+[About me - Aleksandr Kaplun](https://a-kaplun-mphys.github.io/)

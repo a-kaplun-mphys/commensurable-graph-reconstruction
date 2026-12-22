@@ -1,0 +1,11 @@
+# build artefacts
+build/
+dist/
+*.spec
+__pycache__/
+
+# environments and editors
+.venv/
+.idea/
+.vscode/
+.DS_Store

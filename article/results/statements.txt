@@ -1,0 +1,8 @@
+ok  proposition_2 on 8 graphs: The inner products of the generators are the pulses.
+ok  proposition_4 on 8 graphs: At r = 0 the eikonals commute with Q; the part in Q_+ K is built from the spaces H_gamma(k); it gives the distances.
+ok  proposition_5 on 8 graphs: Total length and eikonal coordinates from the response (exact).
+ok  theorem_2 on 3 graphs, p = 2, 3: Omega and Omega_p have the same eikonal algebra (the same vectors beta up to a unitary map) and different responses.
+ok  propositions_8_and_9: Gluing and switching: the three graphs of Section 5.6, also inside of another graph (exact).
+ok  corollary_2: A tree is the only graph in the class with its response: the complete search gives one graph (exact).
+ok  proposition_7, main example with a random potential: the differences between the jumps and the pulses tend to zero with the mesh:
+      1/50: 0.0961, 1/100: 0.0478, 1/200: 0.0238, 1/400: 0.0119
