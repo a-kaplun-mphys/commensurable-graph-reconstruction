@@ -107,6 +107,32 @@ def _distance(p, a, b):
     return math.dist(p, (a[0] + t * dx, a[1] + t * dy))
 
 
+def layers_layout(g, roots):
+    """Order of the vertices of a partial graph (layers.Partial) in columns: ``("v", v)`` for the found vertices, then the layers.
+
+    Returns the columns and, for every edge (x, y), x < y, inside a layer, a number which tells how far it has to be bent.
+    """
+    columns = [[("v", v) for v in range(roots)]]
+    for j in range(1, max(g.layer) + 1):
+        columns.append([y for y in range(len(g.nu)) if g.layer[y] == j])
+    near = {v: [] for column in columns for v in column}
+    for y in range(len(g.nu)):
+        for v, m in enumerate(g.roots[y]):
+            if m:
+                near[y].append(("v", v))
+                near["v", v].append(y)
+        near[y] += [z for z in g.near[y] if z != y]
+    height = {v: (k + 0.5) / len(column) for column in columns for k, v in enumerate(column)}
+    for sweep in range(8):                                     # every vertex goes to the mean height of its neighbours
+        for column in columns[1:] if sweep % 2 == 0 else reversed(columns[1:]):
+            wish = {v: sum(height[z] for z in near[v]) / len(near[v]) if near[v] else height[v] for v in column}
+            column.sort(key=lambda v: wish[v])
+            height.update({v: (k + 0.5) / len(column) for k, v in enumerate(column)})
+    place = {v: k for column in columns for k, v in enumerate(column)}
+    bends = {(z, y): abs(place[z] - place[y]) for y in range(len(g.nu)) for z in g.near[y] if z < y and g.layer[z] == g.layer[y]}
+    return columns, bends
+
+
 SAMPLES = 36
 
 

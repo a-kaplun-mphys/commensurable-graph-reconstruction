@@ -1,7 +1,7 @@
 """One run of the program: response -> vertex space -> procedure -> checks (also from the command line).
 
     python -m commensurable.procedure graph.json
-    python -m commensurable.procedure --example "main example of the article (Figure 1)"
+    python -m commensurable.procedure --example "main example of the article (Figure 1)" --all --details
 """
 import json
 import time
@@ -11,7 +11,7 @@ from fractions import Fraction
 from .exact import text_of
 
 from . import graphs
-from .solver import Cancelled, Control, Statistics, solve
+from .solver import Cancelled, Control, Record, Statistics, solve
 from .space import VertexSpace
 
 
@@ -184,6 +184,7 @@ class Solution:
     seconds: float
     picture: Picture
     isometry: dict = None
+    family: int = 0                # graphs of one family are related by gluing (equal reduced graphs)
 
 
 @dataclass
@@ -195,8 +196,11 @@ class Run:
     space: VertexSpace = None
     picture: Picture = None
     solutions: list = field(default_factory=list)
+    families: list = field(default_factory=list)       # the reduced graphs of the families
+    known: dict = field(default_factory=dict)          # signature -> numbers of the solutions or of the families
     stats: Statistics = field(default_factory=Statistics)
-    status: str = ""               # found, not found, stopped
+    record: Record = field(default_factory=Record)     # what was done, see details.py
+    status: str = ""               # found, not found, stopped, running
     complete: bool = False         # the search came to its end: all the graphs with this response are found
     seconds: float = 0.0
 
@@ -229,8 +233,16 @@ def from_response(data):
     return Run(h=graphs.parse_length(data["step"]), boundary=names, pulses=rows)
 
 
-def _solution(run, state, seconds):
-    found = FoundGraph(state)
+def _number(run, kind, edges, others):
+    """The number of an isometric graph among ``others``, or None; the graph is remembered in the second case."""
+    numbers = run.known.setdefault((kind, graphs.signature(edges)), [])
+    same = next((k for k in numbers if graphs.isometry(edges, others(k)) is not None), None)
+    if same is None:
+        numbers.append(len(run.solutions) if kind == "graph" else len(run.families))
+    return same
+
+
+def _solution(run, found, seconds):
     edges, space = found.edges, run.space
     checks = []
     again = graphs.pulses(edges, run.boundary, len(run.pulses))
@@ -257,7 +269,11 @@ def _solution(run, state, seconds):
             relation = "gluing"
         else:
             relation = "different"
-    return Solution(found, checks, relation, seconds, picture, mapping)
+    family = _number(run, "family", picture.reduced, lambda k: run.families[k])
+    if family is None:
+        family = len(run.families)
+        run.families.append(picture.reduced)
+    return Solution(found, checks, relation, seconds, picture, mapping, family)
 
 
 def _equations(edges, picture, space):
@@ -287,6 +303,10 @@ RELATION = {
 }
 
 
+SHORT_RELATION = {"isometric": "the given graph", "gluing": "related by gluing", "different": "not related by gluing",
+                  "unknown": "nothing to compare with"}
+
+
 def prepare(run, control=None):
     """Step 1: the vertex space and what is seen of the given graph."""
     control = control or Control()
@@ -302,14 +322,18 @@ def reconstruct(run, control=None, wanted=1, on_solution=None):
     """Runs the procedure until ``wanted`` pairwise not isometric graphs are found; None: until its end."""
     control = control or Control()
     started = time.time()
-    run.stats, run.status, run.complete = Statistics(), "not found", False
+    run.stats, run.status, run.complete, run.record, run.families, run.known = Statistics(), "running", False, Record(), [], {}
     try:
         if run.space is None:
             prepare(run, control)
-        for state in solve(run.space, run.measure, control, run.stats):
-            solution = _solution(run, state, time.time() - started)
-            if any(graphs.isometry(solution.found.edges, s.found.edges) is not None for s in run.solutions):
+        for state in solve(run.space, run.measure, control, run.stats, run.record):
+            found = FoundGraph(state)
+            same = _number(run, "graph", found.edges, lambda k: run.solutions[k].found.edges)
+            if state.node is not None:
+                state.node.same = len(run.solutions) if same is None else same
+            if same is not None:
                 continue
+            solution = _solution(run, found, time.time() - started)
             run.solutions.append(solution)
             if on_solution is not None:
                 on_solution(solution)
@@ -317,11 +341,14 @@ def reconstruct(run, control=None, wanted=1, on_solution=None):
                 break
         else:
             run.complete = True
+        run.status = "found" if run.solutions else "not found"
     except Cancelled:
+        run.status = "found" if run.solutions else "stopped"
+    except Exception:
         run.status = "stopped"
-    run.seconds = time.time() - started
-    if run.solutions:
-        run.status = "found"
+        raise
+    finally:
+        run.seconds = time.time() - started
     return run
 
 
@@ -335,7 +362,8 @@ def theorem_text(run):
         return text
     if p.accessible:
         return ("There are no hidden vertices: every branching vertex of the cyclic part carries a tree or a boundary "
-                "edge, or the graph is a tree. Steps 1–3 suffice, and the graph is unique in this class (Theorem 3). " + text)
+                "edge, or the graph is a tree. Steps 1–3 find it, and it is the only graph without hidden vertices which has this response "
+                "(Theorem 3); graphs with hidden vertices may have the same response. " + text)
     seen = ("visible from the boundary" if p.visible else "visible from the boundary after gluing" if p.visible_after_gluing
             else "not visible from the boundary")
     return f"Hidden vertices: {names_text(p.hidden)}. The graph is {seen}; the method does not need visibility. " + text
@@ -344,6 +372,8 @@ def theorem_text(run):
 def search_text(run):
     """Was the search complete?"""
     n = len(run.solutions)
+    if run.status == "running":
+        return f"The search is running: {n} graph{'s' if n != 1 else ''} found so far."
     if run.complete:
         if n == 0:
             return "The search is complete: no Kirchhoff graph with this step has the given response."
@@ -359,6 +389,17 @@ def edges_text(run, edges):
 
 
 STEP_NAMES = {"R1": "Step 1", "P": "Step 2", "C?": "Step 3", "C": "Step 3", "L": "Step 4"}
+
+
+def found_as(solution):
+    """The number of the choices in Step 4 which give the graph, one for every layer."""
+    layers = solution.found.state.hidden
+    return "" if layers is None else f" (choice {layers.number})"
+
+
+def step_name(step):
+    """E.g. "Step 2" or "Step 4, layer 3"."""
+    return STEP_NAMES[step.kind] + (f", layer {step.layer}" if step.kind == "L" else "")
 
 
 def report(run):
@@ -405,7 +446,7 @@ def report_short(run):
     text = report(run)
     run.solutions = solutions
     text = text[:text.index("\nSEARCH")] + "\nALL THE GRAPHS FOUND\n"
-    text += "\n".join(f"  {k}. [{s.relation}] {edges_text(run, s.found.edges)}" for k, s in enumerate(solutions, 1))
+    text += "\n".join(f"  {k}{found_as(s)}. [{s.relation}] {edges_text(run, s.found.edges)}" for k, s in enumerate(solutions, 1))
     return text + "\n\nSEARCH\n  " + search_text(run)
 
 
@@ -421,6 +462,8 @@ def main(arguments=None):
     parser.add_argument("file", nargs="?", help="graph file or response file (JSON)")
     parser.add_argument("--example", choices=list(EXAMPLES))
     parser.add_argument("--all", action="store_true", help="find all the graphs with this response")
+    parser.add_argument("--details", action="store_true",
+                        help="the detailed record: what is used, computed, found and checked at every step")
     options = parser.parse_args(arguments)
     if options.example:
         run = from_graph(load_edges(EXAMPLES[options.example]))
@@ -430,7 +473,12 @@ def main(arguments=None):
         run = from_response(data) if "response" in data else from_graph(load_edges(data))
     else:
         parser.error("give a file or --example")
-    print(report(reconstruct(run, wanted=None if options.all else 1)))
+    run = reconstruct(run, wanted=None if options.all else 1)
+    if options.details:
+        from .details import details_text
+        print(details_text(run) + "\n\n" + "=" * 110 + "\n" + report_short(run))
+    else:
+        print(report(run))
 
 
 if __name__ == "__main__":

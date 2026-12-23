@@ -40,6 +40,11 @@ one the edges inside the layer. So a wrong choice is dropped at once instead of 
 guessed. To save time, choices are excluded while the layer is being composed, independent parts of a layer are solved
 separately, and partial graphs which differ only by an isomorphism are considered once.
 
+**Numbering.** It is the same in the window, in the report and in the saved record, and it follows the layers. A partial graph has one number
+for every layer: 3.1 is the choice 1 of the layer 2 after the choice 3 of the layer 1, and 3.1.2 continues it by the choice 2 of the layer 3.
+Only different partial graphs are numbered; a repetition refers to the number of the one it repeats. The vertices of the layer j are
+yj.1, yj.2, …, for example y2.1.
+
 ### What is guaranteed
 
 * Every graph found has the given response (Theorem 1). The program also checks this by computing the response
@@ -48,25 +53,32 @@ separately, and partial graphs which differ only by an isomorphism are considere
   and with the given response have been found (Theorem 1). If there is only one, the graph is determined by its
   response in this class. No assumption on the graph is needed (it need not be visible from the boundary).
 * If every branching vertex of the cyclic part carries a tree or a boundary edge, Steps 1–3 suffice and the
-  graph is unique in this class (Theorem 3).
+  graph is the only one without hidden vertices which has this response (Theorem 3). Graphs with hidden vertices may have the same response.
 * There is no limit on the number of the hidden vertices, but the time grows with it, above all if there are few
   boundary vertices. The search can be stopped, or a time limit can be set; the program always says whether the
   search was complete.
 
 ## The window
 
-* **Setup**: examples, random graphs of any size, the list of edges (two vertex names and a length; loops and parallel edges are
-  allowed; vertices of valence one are the boundary). Lengths: `2`, `0.7`, `5/3`, `3*sqrt(2)`; their ratios
-  must be rational. **Reconstruct** (F5) finds one graph, **Find all graphs** all of them; **Stop** (Esc); time limit.
+* **Setup**: examples, random graphs of any size (loops and multiple edges can be allowed or forbidden), the list of
+  edges (two vertex names and a length; loops and parallel edges are allowed; vertices of valence one are the
+  boundary). Lengths: `2`, `0.7`, `5/3`, `3*sqrt(2)`; their ratios must be rational. **Reconstruct** (F5) finds one graph, **Find all graphs** all of them; **Stop** (Esc); time limit.
 * **Given graph**: the picture; vertices can be dragged. Hidden vertices are orange.
 * **Procedure**: the graph found so far, step by step (◀ ▶, slider, Play). Orange: found in this step; green: found before;
   dashed: open edges. On the right: what was computed in the step, the numbers F(k), and the table of
   the found vertices with valences and distances.
+  *Every detail* shows the full record of the step instead of the short text.
+* **Details**: the whole record as a tree. For every step, every vertex, every edge and every choice of a layer: what is **used**, what is
+  **computed**, what is **found**, what is **checked**, with the numbers and the formulas of the article. In Step 4 the rejected choices
+  are listed as well, with the reason, and the partial graph is drawn in layers. *Way to the graph* opens the choices which lead to
+  the graph chosen, *Save the record* writes everything to a text file.
 * **Response**: the given pulses (bars) and those of the graph found (rings).
 * **Distances**: the eikonal coordinates of the found vertices.
 * **Result**: both graphs, the checks and what the theorems say. Rings of one colour mark points with equal waves;
   *Glue the points with equal waves* shows the reduced graphs.
-* **Report**: everything as text.
+* **All graphs**: pictures of all the graphs found, filled while the search is running. Every picture says whether the graph is the given one, related
+  to it by gluing, or not; graphs with the same reduced graph form a family. A click chooses the graph for the other tabs, a double click opens its steps.
+* **Report**: a summary as text.
 
 ## Running from source
 
@@ -77,6 +89,7 @@ python -m pip install -r requirements.txt
 python main.py                                       # the window
 python -m commensurable.procedure graph.json         # report on stdout
 python -m commensurable.procedure graph.json --all   # all the graphs with this response
+python -m commensurable.procedure graph.json --all --details      # with the detailed record of every step
 python -m commensurable.procedure --example "main example of the article (Figure 1)"
 python -m commensurable.tests                        # tests (about 10 s); --full: also the enumerations of the article
 ```
@@ -122,6 +135,7 @@ every time h, 2h, … up to 2|Ω| + h at least (**File → Save response** write
 | `commensurable/solver.py` | the procedure, Steps 1–4, with a record of every step |
 | `commensurable/layers.py` | the search in layers (Step 4) |
 | `commensurable/procedure.py` | one run, comparison and checks, report, command line |
+| `commensurable/details.py` | the detailed record: used, computed, found, checked |
 | `commensurable/drawing.py`, `gui.py` | pictures and the window |
 | `commensurable/examples.py` | examples and random graphs |
 | `commensurable/tests.py` | tests |

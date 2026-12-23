@@ -3,6 +3,37 @@
 The version is stored in `commensurable/version.py`. Up to the version 2.0.0 the program was a part of the project
 [graph_propagation](https://github.com/a-kaplun-mphys/graph_propagation).
 
+## [2.4.0] – 2026-12-23
+
+### Changed
+- **One numbering of the layers** everywhere. A partial graph has one number for every layer (3.1.2: the choices 3, 1, 2 in the layers 1, 2, 3), the
+  same in the tabs Procedure, Details and All graphs, in the report and in the saved record. Repetitions refer to the number they repeat; vertices for
+  which no edges inside the layer fit are listed separately. So the numbers of the first layer in the main example are 1–10, as in the article.
+- The vertices of the layer j are called yj.1, yj.2, … instead of being counted through all the layers.
+- The tab Procedure shows every layer as a step of its own; before, layers in which edges only go on were joined to the next one.
+
+## [2.3.0] – 2026-12-23
+
+### Added
+- Random graphs: two options, **allow loops** (edges from a vertex to itself) and **allow multiple edges** (several edges between the same two
+  vertices). If something is forbidden, the graph is still built directly, for all the numbers for which there is one; otherwise the window says
+  why there is none. In Python: `random_graph(..., loops=False, multiple=False)`. If both are allowed, the graphs are the same as before.
+
+## [2.2.0] – 2026-12-23
+
+### Added
+- Tab **All graphs**: pictures of all the graphs found, also while the search is still running, with their relation to the given graph (the same,
+  related by gluing, not related by gluing) and the families of graphs with one reduced graph. A click chooses the graph which the other
+  tabs show; a graph can be saved and opened as a given graph.
+- Tab **Details**: the whole record of the procedure as a tree. For every step: what is used, what is computed, what is found, what is checked, with all
+  the numbers. In Step 4 all the choices of the layers are listed, the rejected ones with the reason, and the partial graph is drawn in layers.
+  The record can be saved as a text; `--details` on the command line prints it.
+- Option **Show every detail of the steps** for the tab Procedure.
+
+### Changed
+- The search for all graphs is faster if there are many of them: only graphs with equal lengths and valences are compared with each other.
+- The text about Theorem 3 says that the graph is the only one *without hidden vertices*; graphs with hidden vertices may have the same response.
+
 ## [2.1.0] – 2026-12-22
 
 ### Added

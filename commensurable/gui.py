@@ -2,6 +2,7 @@
 import json
 import math
 import queue
+import sys
 import threading
 import time
 import tkinter as tk
@@ -10,15 +11,19 @@ from dataclasses import replace
 from tkinter import filedialog, messagebox, ttk
 
 from . import graphs, version
-from .drawing import curves, label_point, layout, part
-from .examples import EXAMPLES, random_graph
-from .procedure import (RELATION, from_graph, from_response, load_edges, names_text, number_text, reconstruct, report, report_short,
-                        response_to_dict, search_text, theorem_text)
+from .details import Details, details_text
+from .drawing import curves, label_point, layers_layout, layout, part
+from .examples import EXAMPLES, impossible, random_graph
+from .procedure import (RELATION, SHORT_RELATION, edges_text, from_graph, from_response, load_edges, names_text, number_text, reconstruct, report,
+                        report_short, found_as, response_to_dict, step_name, search_text, theorem_text)
 from .solver import Cancelled, Control
 
 INK, MUTED, LINE, FAINT = "#111827", "#667085", "#98a2b3", "#e4e7ec"
 FOUND, NEW, OPEN, BOUNDARY = "#0f766e", "#d97706", "#98a2b3", "#475467"
 GOOD, BAD = "#047857", "#b91c1c"
+CHOSEN = "#1d4ed8"
+CELL = (300, 236)                      # the smallest size of a picture in the tab "All graphs"
+PART_TITLES = {"Used": "WHAT IS USED", "Computed": "WHAT IS COMPUTED", "Found": "WHAT IS FOUND", "Checked": "WHAT IS CHECKED"}
 GROUPS = ("#7e22ce", "#1d4ed8", "#be185d", "#a16207", "#0e7490", "#4d7c0f", "#c2410c", "#6d28d9")
 FONT, SMALL, BOLD, TITLE = ("TkDefaultFont", 10), ("TkDefaultFont", 9), ("TkDefaultFont", 10, "bold"), ("TkDefaultFont", 13, "bold")
 
@@ -50,10 +55,18 @@ GUIDE = """1. The graph
 3. The tabs
    - Procedure: the graph found so far. Orange: found in this step; green: found before; dashed: open edges,
      whose other ends are not known yet. On the right: what was computed, and the table of the found vertices.
+     'Every detail' replaces the short text by the full one: what is used, computed, found and checked.
+   - Details: the whole record as a tree. For every step: what is used, what is computed, what is found, what is
+     checked. For Step 4 all the choices are listed, also those which were rejected, with the reason. A picture shows the
+     layers of the chosen partial graph. 'Save the record' writes everything to a text file.
+     Numbering: the partial graph 3.1 has two layers, the choice 3 in the layer 1 and after it the choice 1 in the layer 2;
+     3.1.2 continues it by the choice 2 in the layer 3. The vertices of the layer 2 are y2.1, y2.2, ...
    - Response: the given pulses (bars) and those of the graph found (rings).
    - Distances: the eikonal coordinates of the found vertices, i.e. their distances to the boundary vertices.
    - Result: the given graph and the graph found, the checks, and what the theorems say. Coloured rings of one
      colour mark points at which all the waves are equal; such points can be glued.
+   - All graphs: pictures of all the graphs found, while the search is running, too. A click chooses the graph which
+     the other tabs show; a double click opens its steps.
 
 4. The procedure (Reconstruction of Kirchhoff graphs with commensurable edge lengths ..., Section 5)
    Step 1. The pulses give a space with an operator A (the random walk on the graph divided into pieces of length h)
@@ -70,7 +83,8 @@ GUIDE = """1. The graph
    - Every graph found has the given response (Theorem 1).
    - 'Find all graphs' runs the search to its end. Then ALL the Kirchhoff graphs with lengths that are multiples of h
      and with this response are found. If there is only one, the graph is determined by its response.
-   - If every branching vertex of the cyclic part has a tree or a boundary edge, Steps 1-3 suffice (Theorem 3).
+   - If every branching vertex of the cyclic part has a tree or a boundary edge, Steps 1-3 suffice (Theorem 3). The
+     graph is then the only one without hidden vertices; graphs with hidden vertices may have the same response.
    - There is no limit on the number of the hidden vertices, but the time grows with it. The search can be stopped,
      or a time limit can be set; the program always says whether the search was complete."""
 
@@ -143,6 +157,12 @@ class ReconstructionGUI:
         self.found_positions = []
         self.thread, self.stop_flag, self.queue = None, threading.Event(), queue.Queue()
         self._drag, self._picked, self._playing, self._transform = None, [], None, None
+        self.details = None                # Details of the run shown
+        self._items, self._tree_of = {}, None       # entries of the tree of details; the run and the state it was made for
+        self._cells, self._waiting, self._reduced, self._drawn_grid = {}, None, {}, None
+        self.detailed = tk.BooleanVar(value=False)
+        self.random_loops, self.random_multiple = tk.BooleanVar(value=True), tk.BooleanVar(value=True)
+        self.glued = tk.BooleanVar(value=False)
         self._build()
         self.load_example("main example of the article (Figure 1)")
         self.root.after(80, self._poll)
@@ -161,6 +181,7 @@ class ReconstructionGUI:
         menu.add_command(label="Save graph...", accelerator="Ctrl+S", command=self.save_graph)
         menu.add_command(label="Save response...", command=self.save_response)
         menu.add_command(label="Save report...", command=self.save_report)
+        menu.add_command(label="Save the detailed record...", command=self.save_details)
         menu.add_separator()
         menu.add_command(label="Exit", command=self.root.destroy)
         menubar.add_cascade(label="File", menu=menu)
@@ -168,6 +189,8 @@ class ReconstructionGUI:
         menu.add_command(label="Reconstruct", accelerator="F5", command=self.start)
         menu.add_command(label="Find all graphs", command=self.more)
         menu.add_command(label="Stop", accelerator="Esc", command=self.stop)
+        menu.add_separator()
+        menu.add_checkbutton(label="Show every detail of the steps", variable=self.detailed, command=self._fill_explanation)
         menubar.add_cascade(label="Compute", menu=menu)
         menu = tk.Menu(menubar, tearoff=0)
         menu.add_command(label="Guide and the procedure", command=self.show_guide)
@@ -180,7 +203,7 @@ class ReconstructionGUI:
         self.root.bind("<Control-s>", lambda _e: self.save_graph())
         for key, change in (("<Left>", -1), ("<Right>", 1)):
             self.root.bind(key, lambda e, c=change: None if e.widget.winfo_class() in
-                           ("TEntry", "Entry", "Text", "TCombobox", "Listbox", "TNotebook") else self.move(c))
+                           ("TEntry", "Entry", "Text", "TCombobox", "Listbox", "TNotebook", "Treeview") else self._arrow(c))
 
         paned = ttk.PanedWindow(self.root, orient=tk.HORIZONTAL)
         paned.pack(fill=tk.BOTH, expand=True)
@@ -197,16 +220,19 @@ class ReconstructionGUI:
 
         self.tabs = ttk.Notebook(right)
         self.tabs.pack(fill=tk.BOTH, expand=True, padx=(0, 6), pady=6)
-        self.graph_tab, self.steps_tab, self.response_tab, self.distance_tab, self.result_tab = (
-            ttk.Frame(self.tabs) for _ in range(5))
-        for tab, name in ((self.graph_tab, "Given graph"), (self.steps_tab, "Procedure"), (self.response_tab, "Response"),
-                          (self.distance_tab, "Distances"), (self.result_tab, "Result")):
+        self.graph_tab, self.steps_tab, self.details_tab, self.response_tab, self.distance_tab, self.result_tab, self.all_tab = (
+            ttk.Frame(self.tabs) for _ in range(7))
+        for tab, name in ((self.graph_tab, "Given graph"), (self.steps_tab, "Procedure"), (self.details_tab, "Details"),
+                          (self.response_tab, "Response"), (self.distance_tab, "Distances"), (self.result_tab, "Result"),
+                          (self.all_tab, "All graphs")):
             self.tabs.add(tab, text=f"  {name}  ")
+        self.tabs.bind("<<NotebookTabChanged>>", lambda _e: self._tab_opened())
         self.graph_canvas = self._canvas(self.graph_tab, self.draw_given)
         self.graph_canvas.bind("<ButtonPress-1>", self._press)
         self.graph_canvas.bind("<B1-Motion>", self._move_vertex)
         self.graph_canvas.bind("<ButtonRelease-1>", self._release)
         self._build_steps(self.steps_tab)
+        self._build_details(self.details_tab)
         bar = ttk.Frame(self.response_tab, padding=(8, 6))
         bar.pack(fill=tk.X)
         ttk.Label(bar, text="Source of the pulse:").pack(side=tk.LEFT)
@@ -219,6 +245,7 @@ class ReconstructionGUI:
         self.response_canvas = self._canvas(self.response_tab, self.draw_response)
         self.distance_canvas = self._canvas(self.distance_tab, self.draw_distances)
         self._build_result(self.result_tab)
+        self._build_all(self.all_tab)
 
     def _canvas(self, parent, draw, **options):
         canvas = tk.Canvas(parent, background="white", highlightthickness=0, **options)
@@ -241,7 +268,7 @@ class ReconstructionGUI:
             menu.add_command(label=name, command=lambda n=name: self.load_example(n))
         button.configure(menu=menu)
         button.pack(side=tk.LEFT, expand=True, fill=tk.X)
-        for text, command, tip in (("Random...", self.random_dialog, "A random graph with chosen numbers of vertices and cycles."),
+        for text, command, tip in (("Random...", self.random_dialog, "A random graph with chosen numbers of vertices and cycles, with or without loops and multiple edges."),
                                    ("Open...", self.open_file, "Open a graph or a response (Ctrl+O). Graph files are common "
                                                                "with Metric Graph Propagation."),
                                    ("Clear", self.clear, "Start from an empty graph.")):
@@ -300,6 +327,10 @@ class ReconstructionGUI:
         limit = ttk.Combobox(row, textvariable=self.time_limit, values=list(TIME_LIMITS), width=8, state="readonly")
         limit.pack(side=tk.LEFT, padx=4)
         Tooltip(limit, "The search can also be stopped at any time. The program says whether it was complete.")
+        detailed = ttk.Checkbutton(box, text="Show every detail of the steps", variable=self.detailed, command=self._fill_explanation)
+        detailed.pack(anchor="w", pady=(6, 0))
+        Tooltip(detailed, "In the tab Procedure: what is used, computed, found and checked in every step, with all the numbers. "
+                          "The tab Details always contains the whole record, with the choices which were rejected.")
         self.progress = ttk.Label(box, text="", foreground="#1d4ed8", wraplength=322, justify="left")
         self.progress.pack(anchor="w", pady=(4, 0))
 
@@ -333,7 +364,7 @@ class ReconstructionGUI:
         self.play_button.pack(side=tk.LEFT)
         self.slider = ttk.Scale(controls, from_=0, to=1, orient=tk.HORIZONTAL, command=self._slider)
         self.slider.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10)
-        self.step_label = ttk.Label(controls, text="", width=14)
+        self.step_label = ttk.Label(controls, text="", width=27)
         self.step_label.pack(side=tk.LEFT)
         ttk.Label(controls, text="Graph:").pack(side=tk.LEFT, padx=(8, 3))
         self.solution_var = tk.StringVar()
@@ -346,14 +377,13 @@ class ReconstructionGUI:
         body.add(picture, weight=3)
         body.add(side, weight=2)
         self.step_canvas = self._canvas(picture, self.draw_step, width=560)
-        self.used = tk.Canvas(side, height=26, highlightthickness=0, background=self._background())
-        self.used.pack(fill=tk.X)
-        self.explain = tk.Text(side, wrap="word", height=10, width=48, relief="flat", font=FONT, state=tk.DISABLED,
-                               background="white", padx=8, pady=6, spacing1=1, spacing3=4)
-        self.explain.pack(fill=tk.BOTH, expand=True, pady=(4, 6))
-        self.explain.tag_configure("title", font=TITLE, spacing3=8)
-        self.explain.tag_configure("table", font=("Courier New", 9), foreground="#344054", spacing3=1)
-        self.explain.tag_configure("muted", foreground=MUTED, font=SMALL)
+        head = ttk.Frame(side)
+        head.pack(fill=tk.X)
+        ttk.Checkbutton(head, text="Every detail", variable=self.detailed, command=self._fill_explanation).pack(side=tk.RIGHT)
+        self.used = tk.Canvas(head, height=26, width=300, highlightthickness=0, background=self._background())
+        self.used.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.explain = self._text(side, height=10, width=48)
+        self.explain.master.pack(fill=tk.BOTH, expand=True, pady=(4, 6))
         ttk.Label(side, text="Vertices found (their vectors are known)").pack(anchor="w")
         frame = ttk.Frame(side)
         frame.pack(fill=tk.BOTH, expand=False)
@@ -368,6 +398,445 @@ class ReconstructionGUI:
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
         self.table.tag_configure("new", foreground=NEW)
 
+    @staticmethod
+    def _text(parent, **options):
+        """A text with scroll bars (its frame has to be packed) and the styles of the record."""
+        frame = ttk.Frame(parent)
+        text = tk.Text(frame, wrap="word", relief="flat", font=FONT, state=tk.DISABLED, background="white", padx=8, pady=6,
+                       spacing1=1, spacing3=4, **options)
+        sy = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=text.yview)
+        sx = ttk.Scrollbar(frame, orient=tk.HORIZONTAL, command=text.xview)
+        text.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
+        text.grid(row=0, column=0, sticky="nsew")
+        sy.grid(row=0, column=1, sticky="ns")
+        sx.grid(row=1, column=0, sticky="ew")
+        frame.rowconfigure(0, weight=1)
+        frame.columnconfigure(0, weight=1)
+        text.tag_configure("title", font=TITLE, spacing3=8)
+        text.tag_configure("item", font=BOLD, spacing1=12, spacing3=4)
+        text.tag_configure("part", font=("TkDefaultFont", 8, "bold"), foreground=CHOSEN, spacing1=8, spacing3=2)
+        text.tag_configure("table", font=("Courier New", 9), foreground="#344054", spacing1=0, spacing3=0, wrap="none", lmargin1=14)
+        text.tag_configure("muted", foreground=MUTED, font=SMALL)
+        text.tag_configure("ok", foreground=GOOD, font=BOLD)
+        text.tag_configure("bad", foreground=BAD, font=BOLD)
+        text.tag_configure("check", lmargin2=18)
+        return text
+
+    @staticmethod
+    def _write_parts(text, item):
+        """Writes what is used, computed, found and checked."""
+        for name, lines in item.parts():
+            text.insert(tk.END, PART_TITLES[name] + "\n", "part")
+            for kind, line in lines:
+                if kind in ("ok", "bad"):
+                    text.insert(tk.END, "✓ " if kind == "ok" else "✗ ", (kind, "check"))
+                    text.insert(tk.END, line + "\n", "check")
+                else:
+                    text.insert(tk.END, line + "\n", kind)
+
+    # ------------------------------------------------------------------ the tab "Details"
+    def _build_details(self, tab):
+        bar = ttk.Frame(tab, padding=(8, 6))
+        bar.pack(fill=tk.X)
+        ttk.Label(bar, text="Every step: what is used, computed, found and checked.").pack(side=tk.LEFT)
+        for text, command, tip in (("Save the record...", self.save_details, "The whole record with all the numbers as a text file."),
+                                   ("Refresh", lambda: self._fill_tree(True), "Take over what the running search has done since."),
+                                   ("Way to the graph", self.show_way, "Open the choices which lead to the graph chosen.")):
+            button = ttk.Button(bar, text=text, command=command)
+            button.pack(side=tk.RIGHT, padx=(6, 0))
+            Tooltip(button, tip)
+        body = ttk.PanedWindow(tab, orient=tk.HORIZONTAL)
+        body.pack(fill=tk.BOTH, expand=True)
+        left, self.details_side = ttk.Frame(body), ttk.PanedWindow(body, orient=tk.VERTICAL)
+        body.add(left, weight=2)
+        body.add(self.details_side, weight=3)
+        self.tree = ttk.Treeview(left, columns=("result",), show="tree headings", selectmode="browse")
+        self.tree.heading("#0", text="step", anchor="w")
+        self.tree.heading("result", text="result", anchor="w")
+        self.tree.column("#0", width=330, minwidth=160)
+        self.tree.column("result", width=165, minwidth=80, stretch=False)
+        sy = ttk.Scrollbar(left, orient=tk.VERTICAL, command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sy.set)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        sy.grid(row=0, column=1, sticky="ns")
+        left.rowconfigure(0, weight=1)
+        left.columnconfigure(0, weight=1)
+        for status, color in (("good", GOOD), ("bad", BAD), ("same", LINE), ("open", NEW)):
+            self.tree.tag_configure(status, foreground=color)
+        self.tree.bind("<<TreeviewOpen>>", lambda _e: self._open_item(self.tree.focus()))
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._show_item())
+        self.details_text = self._text(self.details_side, height=16, width=60)
+        self.details_side.add(self.details_text.master, weight=3)
+        self.details_frame = ttk.Frame(self.details_side)
+        self.details_canvas = self._canvas(self.details_frame, self._draw_item, height=250)
+
+    def _fill_tree(self, again=False):
+        """The entries of the tree; the lower ones are made when they are opened."""
+        run = self.run
+        now = (id(run), run.status if run else "")
+        if not again and now == self._tree_of:
+            return
+        chosen = self._items.get(self.tree.focus())
+        self._tree_of = now
+        self.tree.delete(*self.tree.get_children())
+        self._items = {}
+        self.details = Details(run) if run is not None and run.space is not None else None
+        if self.details is None:
+            self._show_item()
+            return
+        top = self._add_items("", self.details.items())
+        keep = next((i for i in top if chosen is not None and self._items[i].title == chosen.title), top[min(1, len(top) - 1)])
+        for i in top:
+            if self._items[i].key in ("R1", "L"):
+                self._open_item(i)
+                self.tree.item(i, open=True)
+        self.tree.focus(keep)
+        self.tree.selection_set(keep)
+
+    def _add_items(self, parent, items):
+        out = []
+        for item in items:
+            i = self.tree.insert(parent, tk.END, text=item.title, values=(item.result,), tags=(item.status,) if item.status else ())
+            self._items[i] = item
+            if item.has_children:
+                self.tree.insert(i, tk.END, text="…")
+            out.append(i)
+        return out
+
+    def _open_item(self, i):
+        """Makes the children of an entry when it is opened for the first time."""
+        children = self.tree.get_children(i)
+        if i in self._items and children and children[0] not in self._items:
+            self.tree.delete(*children)
+            self._add_items(i, self._items[i].children())
+
+    def show_way(self):
+        """Opens the entries which lead to the graph chosen."""
+        solution = self.current
+        if solution is None:
+            return
+        self.tabs.select(self.details_tab)
+        self._fill_tree()
+        node, way = solution.found.state.node, []
+        while node is not None:
+            way.append(node)
+            node = node.parent
+        key = "L" if way else "C"
+        place = next((i for i in self.tree.get_children() if self._items[i].key == key), None)
+        while place is not None:
+            self._open_item(place)
+            self.tree.item(place, open=True)
+            deeper = next((i for i in self.tree.get_children(place) if i in self._items and self._items[i].node is not None
+                           and any(self._items[i].node is node for node in way)), None)
+            if deeper is None:
+                break
+            place = deeper
+        if place is not None:
+            self.tree.focus(place)
+            self.tree.selection_set(place)
+            self.tree.see(place)
+
+    def _show_item(self):
+        text, item = self.details_text, self._items.get(self.tree.focus())
+        text.configure(state=tk.NORMAL)
+        text.delete("1.0", tk.END)
+        if item is None:
+            text.insert(tk.END, "The record appears here after the reconstruction (F5).\n", "muted")
+        else:
+            text.insert(tk.END, item.title + "\n", "title")
+            if item.result:
+                text.insert(tk.END, item.result[0].upper() + item.result[1:] + ".\n", item.status if item.status in ("ok", "bad") else "muted")
+            self._write_parts(text, item)
+        text.configure(state=tk.DISABLED)
+        picture = item is not None and (item.node is not None and item.node.graph.nu or isinstance(item.key, tuple) and item.key[0] == "G")
+        shown = str(self.details_frame) in self.details_side.panes()
+        if picture and not shown:
+            self.details_side.add(self.details_frame, weight=2)
+        elif shown and not picture:
+            self.details_side.forget(self.details_frame)
+        if picture:
+            self._draw_item()
+
+    def _draw_item(self):
+        """The partial graph of a choice in Step 4, drawn in layers, or one of the graphs found."""
+        canvas, item = self.details_canvas, self._items.get(self.tree.focus())
+        canvas.delete("all")
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        if item is None or width < 50:
+            return
+        if isinstance(item.key, tuple) and item.key[0] == "G":
+            k = item.key[1]
+            canvas.create_text(12, 14, anchor="w", font=BOLD, fill=INK, text=f"Graph {k + 1}")
+            self._draw_compared(canvas, self.run.solutions[k].found.edges, self.found_positions[k], self.run.solutions[k].picture,
+                                (0, 18, width, height - 4), margin=40)
+            return
+        node, record = item.node, self.run.record
+        if node is None or not node.graph.nu:
+            return
+        g, names = node.graph, [record.state.names[x] for x in record.active]
+        ends = {len(g.nu) - len(node.ends) + a: r for a, r in enumerate(node.ends) if r}
+        columns, bends = layers_layout(g, len(names))
+        last = max(g.layer)
+        left, right = 60, width - 70
+        at = lambda column: left + (right - left) * column / max(last, 1)
+        place = {}
+        for column, members in enumerate(columns):
+            for k, v in enumerate(members):
+                place[v] = (at(column), 40 + (height - 56) * (k + 0.5) / len(members))
+        for column in range(last + 1):
+            x = at(column)
+            if column:
+                canvas.create_rectangle(x - 26, 30, x + 26, height - 8, fill="#fff7ed" if column == last else "#f0fdfa", outline="")
+            canvas.create_text(x, 16, text="found" if column == 0 else f"layer {column}", font=SMALL, fill=MUTED)
+        color = lambda y: NEW if g.layer[y] == last else FOUND
+        for y in range(len(g.nu)):
+            for v, m in enumerate(g.roots[y]):
+                self._bundle(canvas, place["v", v], place[y], m, color(y))
+            for z, m in g.near[y].items():
+                if z < y and g.layer[z] < g.layer[y]:
+                    self._bundle(canvas, place[z], place[y], m, color(y))
+                elif z < y:
+                    (x0, y0), (x1, y1) = place[z], place[y]
+                    for k in range(m):
+                        bend = 16 + 9 * bends[z, y] + 7 * k
+                        canvas.create_line(x0, y0, x0 + bend, (y0 + y1) / 2, x1, y1, smooth=True, fill=color(y), width=2)
+                elif z == y:
+                    x0, y0 = place[y]
+                    for k in range(m // 2):
+                        r = 7 + 3 * k
+                        canvas.create_oval(x0 - r, y0 - 2 * r, x0 + r, y0, outline=color(y), width=2)
+        for y, r in ends.items():
+            x0, y0 = place[y]
+            for k in range(r):
+                canvas.create_line(x0, y0, x0 + 34, y0 + 9 * (k - (r - 1) / 2), fill=OPEN, width=2, dash=(4, 3))
+        for v, name in enumerate(names):
+            x, y = place["v", v]
+            canvas.create_oval(x - 6, y - 6, x + 6, y + 6, fill=FOUND, outline="")
+            canvas.create_text(x - 12, y, text=name, anchor="e", font=BOLD, fill=FOUND)
+        for y in range(len(g.nu)):
+            x0, y0 = place[y]
+            r = 3.5 if g.nu[y] == 2 else 6
+            canvas.create_oval(x0 - r, y0 - r, x0 + r, y0 + r, fill="white" if g.nu[y] == 2 else color(y), outline=color(y), width=2)
+            loops = g.near[y].get(y, 0) // 2
+            canvas.create_text(x0 - 4, y0 - (12 if not loops else 20 + 6 * (loops - 1)), text=g.name(y) + (f" ({g.nu[y]})" if g.nu[y] > 2 else ""), font=SMALL, fill=INK)
+        title = f"Partial graph {g.number}" if node.kind == "graph" and node.status != "repeated" else f"Layer {last}"
+        canvas.create_text(8, height - 10, anchor="w", font=SMALL, fill=MUTED, text=f"{title}.  (…): valence"
+                           + ("; dashed: open edges" if ends else ""))
+
+    @staticmethod
+    def _bundle(canvas, p, q, count, color):
+        """Parallel edges between two points."""
+        nx, ny = -(q[1] - p[1]), q[0] - p[0]
+        norm = math.hypot(nx, ny) or 1
+        for k in range(count):
+            d = 24 * (k - (count - 1) / 2)
+            canvas.create_line(*p, (p[0] + q[0]) / 2 + d * nx / norm, (p[1] + q[1]) / 2 + d * ny / norm, *q, smooth=True, fill=color, width=2)
+
+    def save_details(self):
+        if self.run is None or self.run.space is None:
+            messagebox.showinfo("Save the record", "There is no record yet: press Reconstruct (F5).")
+            return
+        name = filedialog.asksaveasfilename(defaultextension=".txt", filetypes=[("Text files", "*.txt")])
+        if name:
+            self._write(name, details_text(self.run))
+
+    # ------------------------------------------------------------------ the tab "All graphs"
+    def _build_all(self, tab):
+        bar = ttk.Frame(tab, padding=(8, 6))
+        bar.pack(fill=tk.X)
+        self.all_more = ttk.Button(bar, text="Find all graphs", command=self.more)
+        self.all_more.pack(side=tk.LEFT)
+        self.all_stop = ttk.Button(bar, text="Stop", command=self.stop, state=tk.DISABLED)
+        self.all_stop.pack(side=tk.LEFT, padx=(4, 10))
+        self.all_note = ttk.Label(bar, text="", justify="left")
+        self.all_note.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.all_note.bind("<Configure>", lambda e: self.all_note.configure(wraplength=max(200, e.width - 10)))
+        glue = ttk.Checkbutton(bar, text="Glued (reduced graphs)", variable=self.glued, command=self._glue_changed)
+        glue.pack(side=tk.RIGHT)
+        Tooltip(glue, "Points with equal waves are glued. The graphs of one family have the same reduced graph (Proposition 8).")
+        bottom = ttk.Frame(tab, padding=(8, 6))
+        bottom.pack(side=tk.BOTTOM, fill=tk.X)
+        self.all_buttons = []
+        for text, command, tip in (("Save this graph...", self.save_found, "Save the graph chosen; it can be opened as a given graph."),
+                                   ("Compare", lambda: self.tabs.select(self.result_tab), "The graph chosen beside the given one, and its checks."),
+                                   ("Details", self.show_way, "The choices which lead to the graph chosen."),
+                                   ("Steps", lambda: self.tabs.select(self.steps_tab), "How the graph chosen was found, step by step.")):
+            button = ttk.Button(bottom, text=text, command=command)
+            button.pack(side=tk.RIGHT, padx=(6, 0))
+            Tooltip(button, tip)
+            self.all_buttons.append(button)
+        self.all_text = ttk.Label(bottom, text="", justify="left")
+        self.all_text.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self.all_text.bind("<Configure>", lambda e: self.all_text.configure(wraplength=max(200, e.width - 10)))
+        frame = ttk.Frame(tab)
+        frame.pack(fill=tk.BOTH, expand=True)
+        self.all_canvas = tk.Canvas(frame, background="#f9fafb", highlightthickness=0)
+        self.all_scroll = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=self.all_canvas.yview)
+        self.all_canvas.configure(yscrollcommand=self._all_scrolled)
+        self.all_scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        self.all_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.all_canvas.bind("<Configure>", lambda _e: self.draw_all())
+        self.all_canvas.bind("<Button-1>", lambda e: self._all_click(e))
+        self.all_canvas.bind("<Double-Button-1>", lambda e: self._all_click(e) is not None and self.tabs.select(self.steps_tab))
+        self.all_canvas.bind("<MouseWheel>", lambda e: self.all_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+        for key, change in (("<Button-4>", -1), ("<Button-5>", 1)):
+            self.all_canvas.bind(key, lambda _e, c=change: self.all_canvas.yview_scroll(c, "units"))
+
+    def _grid(self):
+        """(columns, width, height) of the cells: as large as possible if all of them fit into the window."""
+        width, height = self.all_canvas.winfo_width() - 12, self.all_canvas.winfo_height() - 12
+        number = len(self.run.solutions) if self.run else 0
+        most = max(1, width // CELL[0])
+        best = (0, most, width / most, max(CELL[1], min(0.72 * width / most, 330)))
+        for columns in range(1, min(most, number) + 1):
+            wide, high = width / columns, height / -(-number // columns)
+            if high >= CELL[1]:
+                best = max(best, (min(0.72 * wide, high), columns, wide, high))
+        return best[1:]
+
+    def draw_all(self):
+        """All the graphs found; only the visible pictures are drawn."""
+        canvas, run = self.all_canvas, self.run
+        canvas.delete("all")
+        self._cells = {}
+        if canvas.winfo_width() < 50:
+            return
+        self._all_texts()
+        if run is None or not run.solutions:
+            canvas.configure(scrollregion=(0, 0, 1, 1))
+            text = ("The graphs appear here after the reconstruction (F5)." if run is None else
+                    "The search was stopped before a graph was found." if run.status == "stopped" else "There is no such graph.")
+            canvas.create_text(canvas.winfo_width() / 2, canvas.winfo_height() / 2, text=text, font=FONT, fill=MUTED)
+            return
+        self._drawn_grid = self._grid()
+        self._all_extent()
+        self._draw_visible()
+
+    def _all_extent(self):
+        columns, _, high = self._grid()
+        rows = -(-len(self.run.solutions) // columns)
+        self.all_canvas.configure(scrollregion=(0, 0, self.all_canvas.winfo_width(), max(rows * high + 12, self.all_canvas.winfo_height())),
+                                  yscrollincrement=high / 4)
+
+    def _all_scrolled(self, first, last):
+        self.all_scroll.set(first, last)
+        if self.run is not None and self.run.solutions and self._waiting is None:
+            self._waiting = self.root.after(15, self._draw_visible)
+
+    def _draw_visible(self):
+        """Draws the visible cells which are not drawn yet, for a short time; then the window gets its turn."""
+        if self._waiting is not None:
+            self.root.after_cancel(self._waiting)
+        self._waiting = None
+        run, canvas = self.run, self.all_canvas
+        if run is None or not run.solutions or canvas.winfo_width() < 50 or not canvas.winfo_viewable():
+            return
+        columns, _, high = self._grid()
+        top = canvas.canvasy(0)
+        first = max(0, int((top - 6) // high)) * columns
+        last = min(len(run.solutions), (int((top + canvas.winfo_height()) // high) + 1) * columns)
+        started = time.time()
+        for k in range(first, last):
+            if k not in self._cells:
+                self._draw_cell(k)
+                if time.time() - started > 0.08:
+                    self._waiting = self.root.after(5, self._draw_visible)
+                    return
+        if len(self._cells) > 150:                              # forget the pictures which are far away
+            for k in [k for k in self._cells if not first - 40 <= k < last + 40]:
+                canvas.delete(*self._cells.pop(k))
+
+    def _draw_cell(self, k):
+        canvas, solution = self.all_canvas, self.run.solutions[k]
+        columns, wide, high = self._grid()
+        x, y = 6 + wide * (k % columns), 6 + high * (k // columns)
+        frame = canvas.create_rectangle(x + 4, y + 4, x + wide - 4, y + high - 4, fill="white", width=2,
+                                        outline=CHOSEN if k == self.solution else FAINT)
+        good = all(c.passed for c in solution.checks)
+        canvas.create_text(x + 14, y + 18, anchor="w", font=BOLD, fill=INK, text=f"Graph {k + 1}")
+        color = {"isometric": GOOD, "gluing": "#7e22ce", "different": "#c2410c"}.get(solution.relation, MUTED)
+        canvas.create_text(x + wide - 14, y + 18, anchor="e", font=SMALL, fill=color if good else BAD,
+                           text=(SHORT_RELATION[solution.relation] if solution.relation != "unknown" else "") if good else "A CHECK FAILED")
+        self._draw_compared(canvas, solution.found.edges, self.found_positions[k], solution.picture,
+                            (x + 6, y + 24, x + wide - 6, y + high - 22), glued=self.glued.get(), margin=30, note=False)
+        p = solution.picture
+        words = [f"{len(solution.found.edges)} edges", "visible" if p.visible else "visible after gluing" if p.visible_after_gluing else "not visible"]
+        if len(self.run.families) > 1:
+            words.insert(0, f"family {solution.family + 1}")
+        last = canvas.create_text(x + 14, y + high - 15, anchor="w", font=SMALL, fill=MUTED, text=",  ".join(words))
+        self._cells[k] = range(frame, last + 1)                 # the numbers of the items of this cell
+
+    def _all_texts(self):
+        run, solution = self.run, self.current
+        if run is None:
+            self.all_note.configure(text="")
+        else:
+            text = search_text(run)
+            if len(run.families) > 1:
+                text += f" They form {len(run.families)} families; the graphs of one family are related by gluing."
+            self.all_note.configure(text=text)
+        for button in self.all_buttons:
+            button.configure(state=tk.NORMAL if solution else tk.DISABLED)
+        if solution is None:
+            self.all_text.configure(text="")
+            return
+        edges = solution.found.edges
+        listed = edges_text(run, edges[:40]) + (f", … ({len(edges)} edges)" if len(edges) > 40 else "")
+        self.all_text.configure(text=f"Graph {self.solution + 1}{found_as(solution)}: {listed}")
+
+    def _all_click(self, event):
+        if self.run is None or not self.run.solutions:
+            return None
+        columns, wide, high = self._grid()
+        column = int((event.x - 6) // wide)
+        k = int((self.all_canvas.canvasy(event.y) - 6) // high) * columns + column
+        if not (0 <= column < columns and 0 <= k < len(self.run.solutions)):
+            return None
+        self._choose(k)
+        return k
+
+    def _mark_chosen(self):
+        """The frame of the graph chosen, and its text."""
+        for k, items in self._cells.items():
+            self.all_canvas.itemconfigure(items[0], outline=CHOSEN if k == self.solution else FAINT)
+        self._all_texts()
+
+    def _glue_changed(self):
+        self.draw_result()
+        self.draw_all()
+
+    def save_found(self):
+        solution = self.current
+        if solution is None:
+            return
+        name = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("JSON files", "*.json")],
+                                            initialfile=f"graph {self.solution + 1}.json")
+        if name:
+            count = solution.found.valence
+            data = {"vertices": [{"name": v, "type": "boundary" if n == 1 else "interior"} for v, n in count.items()],
+                    "edges": [{"a": a, "b": b, "length": str(self.run.h * n)} for a, b, n in solution.found.edges]}
+            self._write(name, json.dumps(data, indent=2, ensure_ascii=False))
+
+    def _tab_opened(self):
+        chosen = self.tabs.select()
+        if chosen == str(self.details_tab):
+            self._fill_tree()
+        elif chosen == str(self.all_tab):
+            self.root.after_idle(self._draw_visible)
+
+    def _arrow(self, change):
+        """Left and right: the next step, in the tab with all the graphs the next graph."""
+        if self.tabs.select() != str(self.all_tab):
+            self.move(change)
+        elif self.current is not None:
+            k = self.solution + change
+            if 0 <= k < len(self.run.solutions):
+                self._choose(k)
+                columns, _, high = self._grid()
+                top, whole = high * (k // columns), high * -(-len(self.run.solutions) // columns) + 12
+                if not self.all_canvas.canvasy(0) <= top <= self.all_canvas.canvasy(0) + self.all_canvas.winfo_height() - high:
+                    self.all_canvas.yview_moveto(top / whole)
+
     def _background(self):
         return ttk.Style().lookup("TFrame", "background") or self.root.cget("background")
 
@@ -381,9 +850,8 @@ class ReconstructionGUI:
         self.result_text.tag_configure("muted", foreground=MUTED)
         bar = ttk.Frame(tab, padding=(8, 5))
         bar.pack(fill=tk.X)
-        self.glued = tk.BooleanVar(value=False)
         self.glue_box = ttk.Checkbutton(bar, text="Glue the points with equal waves (reduced graphs)", variable=self.glued,
-                                        command=self.draw_result)
+                                        command=self._glue_changed)
         self.glue_box.pack(side=tk.LEFT)
         Tooltip(self.glue_box, "Points at which all the waves from the boundary are equal can be glued without changing the "
                                "response (Proposition 8). Two graphs related by gluing have the same reduced graph.")
@@ -415,7 +883,7 @@ class ReconstructionGUI:
     def _changed(self, note=""):
         """The graph was changed: old results are invalid."""
         self.stop()
-        self.run, self.solution, self.step, self.found_positions = None, 0, 0, {}
+        self.run, self.solution, self.step, self.found_positions, self._reduced = None, 0, 0, {}, {}
         self._picked = []
         self._stop_playing()
         chosen = self.edge_list.curselection()
@@ -433,6 +901,7 @@ class ReconstructionGUI:
         self._update_info()
         self.progress.configure(text=note)
         self._set_report("Press Reconstruct (F5): the data, the steps and the checks appear here.")
+        self._fill_tree()
         self._refresh()
         self.tabs.select(self.graph_tab)
 
@@ -527,11 +996,20 @@ class ReconstructionGUI:
             ttk.Label(frame, text=text).grid(row=row, column=0, sticky="w", pady=2)
             values[key] = tk.StringVar(value=str(start))
             ttk.Spinbox(frame, from_=low, to=10 ** 9, textvariable=values[key], width=8).grid(row=row, column=1, padx=(10, 0))
+        for row, (variable, text, tip) in enumerate((
+                (self.random_loops, "allow loops", "Edges from a vertex to itself. One vertex can have several of them."),
+                (self.random_multiple, "allow multiple edges", "Several edges between the same two vertices.")), 4):
+            box = ttk.Checkbutton(frame, text=text, variable=variable, command=lambda: explain())
+            box.grid(row=row, column=0, columnspan=2, sticky="w", pady=(6 if row == 4 else 0, 0))
+            Tooltip(box, tip)
         note = ttk.Label(frame, foreground=MUTED, wraplength=290, justify="left")
-        note.grid(row=4, column=0, columnspan=2, pady=8, sticky="w")
+        note.grid(row=6, column=0, columnspan=2, pady=8, sticky="w")
 
         def read():
             return {key: int(variable.get()) for key, variable in values.items()}
+
+        def options():
+            return {"loops": self.random_loops.get(), "multiple": self.random_multiple.get()}
 
         def explain(*_):
             """What to expect of these numbers; there are no limits except those of the graphs themselves."""
@@ -540,9 +1018,9 @@ class ReconstructionGUI:
             except ValueError:
                 note.configure(text="Type four integers.", foreground=BAD)
                 return
-            if n["boundary"] + 2 * n["cycles"] < n["interior"] + 2:
-                note.configure(text=f"All valences are at least three only if (boundary vertices) + 2·(cycles) ≥ "
-                                    f"{n['interior'] + 2}. Take more cycles or boundary vertices.", foreground=BAD)
+            reason = impossible(n["interior"], n["boundary"], n["cycles"], **options())
+            if reason:
+                note.configure(text=reason, foreground=BAD)
                 return
             length = (n["interior"] - 1 + n["cycles"] + n["boundary"]) * (n["longest"] + 1) / 2
             text = f"Total length about {length:.0f} steps."
@@ -556,7 +1034,7 @@ class ReconstructionGUI:
 
         def make():
             try:
-                data = random_graph(**read())
+                data = random_graph(**read(), **options())
             except ValueError as error:
                 message = "Type four integers." if "invalid literal" in str(error) else str(error)
                 messagebox.showerror("Random graph", message, parent=window)
@@ -567,7 +1045,7 @@ class ReconstructionGUI:
             variable.trace_add("write", explain)
         explain()
         row = ttk.Frame(frame)
-        row.grid(row=5, column=0, columnspan=2, sticky="e")
+        row.grid(row=7, column=0, columnspan=2, sticky="e")
         ttk.Button(row, text="Make a graph", command=make).pack(side=tk.LEFT)
         ttk.Button(row, text="Close", command=window.destroy).pack(side=tk.LEFT, padx=(6, 0))
 
@@ -670,12 +1148,14 @@ class ReconstructionGUI:
             count = f"{found[0]} graph{'s' if found[0] != 1 else ''} found. " if wanted is None else ""
             results.put(("progress", flag, count + message))
 
-        def on_solution(_solution):
-            found[0] += 1
-
         control = Control(lambda: flag.is_set() or (end is not None and time.time() > end), progress)
 
         def work():
+            def on_solution(_solution):
+                found[0] += 1
+                if wanted is None:                               # the graphs are shown while the search is running
+                    results.put(("found", flag, data))
+
             try:
                 data = run
                 if data is None:
@@ -692,6 +1172,8 @@ class ReconstructionGUI:
         self.run_button.configure(state=tk.DISABLED)
         self.more_button.configure(state=tk.DISABLED)
         self.stop_button.configure(state=tk.NORMAL)
+        self.all_more.configure(state=tk.DISABLED)
+        self.all_stop.configure(state=tk.NORMAL)
         self.progress.configure(text="Computing…")
         self.thread.start()
 
@@ -699,10 +1181,13 @@ class ReconstructionGUI:
         self.stop_flag.set()
 
     def _poll(self):
-        last = None
+        last = live = None
         try:
             while True:
                 kind, flag, value = self.queue.get_nowait()
+                if kind == "found":
+                    live = value if flag is self.stop_flag and not flag.is_set() else live
+                    continue
                 if kind == "progress":
                     last = value if flag is self.stop_flag and not flag.is_set() else last
                     continue
@@ -710,6 +1195,8 @@ class ReconstructionGUI:
                 self.run_button.configure(state=tk.NORMAL)
                 self.more_button.configure(state=tk.NORMAL)
                 self.stop_button.configure(state=tk.DISABLED)
+                self.all_more.configure(state=tk.NORMAL)
+                self.all_stop.configure(state=tk.DISABLED)
                 if kind == "stopped":
                     self.progress.configure(text="Stopped before the response was computed.")
                 elif kind == "error":
@@ -717,30 +1204,65 @@ class ReconstructionGUI:
                     messagebox.showerror("Reconstruct", value)
                 else:
                     self._finished(*value, stopped=flag.is_set())
-                last = None
+                last = live = None
         except queue.Empty:
             pass
+        if live is not None:
+            self._live(live)
         if last:
             self.progress.configure(text=last)
         self.root.after(80, self._poll)
 
-    def _finished(self, run, everything, stopped):
-        same = (self.given_response.pulses is run.pulses if self.given_response is not None else
-                run.edges is not None and [e[:2] for e in run.edges] == [tuple(e[:2]) for e in self.edges])
-        if not same:                                          # the graph was changed meanwhile
-            return
-        self.run = run
-        number = len(run.solutions)
+    def _belongs(self, run):
+        """Is this the run of the graph in the window? It may have been changed meanwhile."""
+        if self.given_response is not None:
+            return self.given_response.pulses is run.pulses
+        return run.edges is not None and [e[:2] for e in run.edges] == [tuple(e[:2]) for e in self.edges]
+
+    def _show_run(self, run):
+        """The window shows this run from now on."""
+        self.run, self._reduced = run, {}
         self.found_positions = _Positions(self)
-        self._set_report(report(run) if number <= 20 else report_short(run))
-        self.solution_box.configure(values=[f"{k + 1} of {number}" for k in range(min(number, 200))])
         self.source_box.configure(values=run.boundary)
         if self.source.get() not in run.boundary:
             self.source.set(run.boundary[0])
-        spent = f"{max(run.seconds, 0.1):.1f} s"
-        if number:
+
+    def _live(self, run):
+        """Graphs were found, and the search goes on."""
+        if not self._belongs(run):
+            return
+        if self.run is not run:
+            self._show_run(run)
+            self._list_solutions()
             self._choose(0)
-            self.tabs.select(self.result_tab if everything else self.steps_tab)
+            self.tabs.select(self.all_tab)
+            return
+        self._list_solutions()
+        if self._grid() != self._drawn_grid:
+            self.draw_all()
+        else:
+            self._all_extent()
+            self._all_texts()
+            self._draw_visible()
+
+    def _list_solutions(self):
+        number = len(self.run.solutions)
+        self.solution_box.configure(values=[f"{k + 1} of {number}" for k in range(min(number, 500))])
+        if number:
+            self.solution_var.set(f"{self.solution + 1} of {number}")
+
+    def _finished(self, run, everything, stopped):
+        if not self._belongs(run):
+            return
+        known, number = self.run is run, len(run.solutions)      # known: the graphs were already shown during the search
+        if not known:
+            self._show_run(run)
+        self._set_report(report(run) if number <= 20 else report_short(run))
+        self._list_solutions()
+        spent = f"{max(run.seconds, 0.1):.1f} s"
+        if number and not known:
+            self._choose(0)
+            self.tabs.select(self.all_tab if everything else self.steps_tab)
         if everything or not number:
             text = f"{search_text(run)} {spent}."
             if everything and number and not run.complete:
@@ -749,6 +1271,8 @@ class ReconstructionGUI:
             text = f"Found in {spent}." + (" It is the only graph." if run.complete else "")
         self.progress.configure(text=text)
         self._refresh()
+        if self.tabs.select() == str(self.details_tab):
+            self._fill_tree()
 
     def _positions_of(self, solution):
         """The graph found is drawn over the given one when they are isometric."""
@@ -770,12 +1294,16 @@ class ReconstructionGUI:
         solution = self.current
         if solution is None:
             return
-        self.solution_box.current(number)
+        self._stop_playing()
+        self._list_solutions()
         last = len(solution.found.steps) - 1
         self.slider.configure(to=max(last, 1))
         self.step = 0
         self.slider.set(0)
-        self._refresh()
+        self._show_step()
+        self.draw_response()
+        self.draw_result()
+        self._mark_chosen()
 
     def _slider(self, value):
         solution = self.current
@@ -824,6 +1352,7 @@ class ReconstructionGUI:
         self._show_step()
         self.draw_response()
         self.draw_result()
+        self.draw_all()
 
     def _show_step(self):
         self.draw_flow()
@@ -844,7 +1373,7 @@ class ReconstructionGUI:
             return
         found = solution.found
         step = found.steps[self.step]
-        self.step_label.configure(text=f"Picture {self.step + 1} of {len(found.steps)}")
+        self.step_label.configure(text=f"{step_name(step)}   ({self.step + 1} of {len(found.steps)})")
         x = 2
         for label, on in (("Amplitudes: response", step.amplitudes), ("Times: eikonals", step.times)):
             width = 8 * len(label) + 14
@@ -852,6 +1381,13 @@ class ReconstructionGUI:
             self.used.create_text(x + width / 2, 13, text=label, font=SMALL, fill=FOUND if on else LINE)
             x += width + 8
         text.insert(tk.END, step.title + "\n", "title")
+        if self.detailed.get():
+            for item in Details(self.run).of_step(solution, self.step):
+                text.insert(tk.END, item.title + (f"  –  {item.result}" if item.result else "") + "\n", "item")
+                self._write_parts(text, item)
+            text.configure(state=tk.DISABLED)
+            self._fill_table(solution)
+            return
         for line in step.lines:
             text.insert(tk.END, line + "\n")
         if step.table:
@@ -865,6 +1401,11 @@ class ReconstructionGUI:
             text.insert(tk.END, "\nThe graph is complete. " + ("Its response is the given one (see the Result tab)."
                                                               if passed else "A CHECK FAILED, see the Result tab.") + "\n")
         text.configure(state=tk.DISABLED)
+        self._fill_table(solution)
+
+    def _fill_table(self, solution):
+        """The vertices found up to the present step."""
+        found = solution.found
         opened = found.open[self.step]
         rows = [v for v in found.birth if v in found.distance and found.birth[v] <= self.step]
         for v in sorted(rows, key=graphs._natural):
@@ -985,9 +1526,10 @@ class ReconstructionGUI:
         elif v is None:
             self._picked = []
         if v is not None and self._moved and self.run is not None:
-            self.found_positions = _Positions(self)
+            self.found_positions, self._reduced = _Positions(self), {}
             self.draw_step()
             self.draw_result()
+            self.draw_all()
         self.draw_given()
         if len(self._picked) == 2:
             self._picked = []
@@ -1254,14 +1796,16 @@ class ReconstructionGUI:
                             f"repetitions skipped: {s.repeated}; time {run.seconds:.1f} s.\n", "muted")
         text.configure(state=tk.DISABLED)
 
-    def _draw_compared(self, canvas, edges, positions, picture, box, names=None, glued=False):
+    def _draw_compared(self, canvas, edges, positions, picture, box, names=None, glued=False, margin=60, note=True):
         if glued:                                             # the reduced graph; its new vertices are q1, q2, ...
             fresh, rename = {}, lambda v: fresh.setdefault(v, f"q{len(fresh) + 1}") if isinstance(v, tuple) else v
             edges = [(rename(a), rename(b), n) for a, b, n in picture.reduced]
-            ends = {v: p for v, p in positions.items() if v in self.run.boundary} if len(self.run.boundary) > 1 else {}
-            positions, picture = layout(edges, fixed=ends, previous=positions), None
+            if id(picture) not in self._reduced:
+                ends = {v: p for v, p in positions.items() if v in self.run.boundary} if len(self.run.boundary) > 1 else {}
+                self._reduced[id(picture)] = layout(edges, fixed=ends, previous=positions)
+            positions, picture = self._reduced[id(picture)], None
         lines = curves(edges, positions)
-        frame = Frame2D([p for line in lines for p in line], box, 60)
+        frame = Frame2D([p for line in lines for p in line], box, margin)
         count = graphs.valences(edges)
         for (a, b, n), line in zip(edges, lines):
             self._polyline(canvas, line, frame, fill=BOUNDARY, width=2)
@@ -1280,8 +1824,9 @@ class ReconstructionGUI:
                     x, y = frame(part(lines[i], j / edges[i][2], j / edges[i][2])[0])
                 else:
                     x, y = frame(positions[v])
-                canvas.create_oval(x - 9, y - 9, x + 9, y + 9, outline=color, width=2)
-        if picture and picture.groups:
+                r = 9 if note else 5.5
+                canvas.create_oval(x - r, y - r, x + r, y + r, outline=color, width=2 if note else 1.5)
+        if picture and picture.groups and note:
             canvas.create_text(box[0] + 16, box[3] - 8, anchor="w", font=SMALL, fill=MUTED,
                                text="Rings of one colour: points with equal waves, which can be glued.")
 
@@ -1317,6 +1862,7 @@ class ReconstructionGUI:
 
 
 def launch():
+    sys.setswitchinterval(0.0005)                               # the window gets its turn quickly during a search
     root = tk.Tk()
     ReconstructionGUI(root)
     root.mainloop()

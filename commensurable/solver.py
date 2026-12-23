@@ -33,6 +33,17 @@ class Control:
 
 
 @dataclass
+class Record:
+    """What was done, for the detailed record (``details.py``)."""
+    state: object = None      # the state after Steps 1 and 2
+    failure: str = ""         # why the data are not those of a Kirchhoff graph
+    active: list = field(default_factory=list)      # the found vertices with open edges
+    pulses: object = None     # the numbers Phi
+    closing: list = field(default_factory=list)     # what was done in Step 3: ("edge", x, y, length, n, rest), ...
+    search: object = None     # LayerSearch; its ``root`` is the record of Step 4
+
+
+@dataclass
 class Statistics:
     passed: int = 0           # points found in Step 2
     closed: int = 0           # was Step 3 successful
@@ -67,11 +78,13 @@ class State:
         self.links, self.closing, self.names, self.steps = [], [], [], []
         self.hidden = None                    # layers.Partial: the vertices found in Step 4
         self.hidden_names, self.active = {}, []
+        self.node = None                      # the record of this graph in Step 4
+        self.came = []                        # Step 2: from which vertex a vertex was reached; None in Step 1
         self.reason = ""
 
     def copy(self):
         new = State(self.S, self.measure)
-        for key in ("v", "nu", "op", "z", "links", "names", "steps"):
+        for key in ("v", "nu", "op", "z", "links", "names", "steps", "came"):
             setattr(new, key, getattr(self, key)[:])
         return new
 
@@ -133,6 +146,7 @@ class State:
         self.nu.append(nu)
         self.op.append(op)
         self.z.append(z)
+        self.came.append(None)
         self.links += links
         branching = sum(1 for n in self.nu[:-1] if n > 2)
         self.names.append(f"x{branching + 1}" if nu > 2 else f"p{len(self.v) - branching}")
@@ -201,9 +215,14 @@ class _Pulses:
                 for a in size for b in size if a <= b}
 
 
-def close(state, active, F):
-    """Explains all F by edges between found vertices: (list (x, y, length, count), "") or (None, reason, pair)."""
+def close(state, active, F, log=None):
+    """Explains all F by edges between found vertices: (list (x, y, length, count), "") or (None, reason, pair).
+
+    ``log`` receives what is done: ("edge", x, y, length, n, rest of F_xy), ("echo", x, rest of F_xx, open ends),
+    ("loop", x, length, n, rest of F_xx).
+    """
     names, measure = state.names, state.measure
+    note = (lambda *event: None) if log is None else (lambda *event: log.append(event))
     count = len(next(iter(F.values())))
     F = {pair: values[:] for pair, values in F.items()}
     found, free = [], {x: state.op[x] for x in active}
@@ -227,6 +246,7 @@ def close(state, active, F):
             found.append((x, y, length, int(n.p)))
             free[x] -= n
             free[y] -= n
+            note("edge", x, y, length, int(n.p), f[:])
     for x in active:
         f = F[x, x]
         for a, b, length, n in found:
@@ -235,6 +255,7 @@ def close(state, active, F):
                 for j in range(count):
                     f[j] -= n * walks[j]
         ends = free[x]
+        note("echo", x, f[:], ends)
         bad = (None, f"the echoes at {names[x]} cannot be explained by edges between the found vertices only", (x, x, 0))
         if ends < 0 or int(ends.p) % 2:
             return bad
@@ -252,6 +273,7 @@ def close(state, active, F):
                 f[j] -= 2 * n * (walks[0][j] + walks[1][j])
             found.append((x, x, length, int(n.p)))
             ends -= 2 * n
+            note("loop", x, length, int(n.p), f[:])
         if ends != 0 or any(e != 0 for e in f):
             return bad
     if sum((n * (length - 1) * 2 for _, _, length, n in found), Q(0)) != state.left:
@@ -288,6 +310,7 @@ def _pass(state, stats):
     while True:
         if not state.add(state.z[current]):
             return False
+        state.came[-1] = current
         stats.passed += 1
         length += 1
         current = len(state.v) - 1
@@ -318,7 +341,7 @@ def _pass(state, stats):
     return True
 
 
-def hidden_graphs(state, active, pulses, control, stats):
+def hidden_graphs(state, active, pulses, control, stats, record):
     """Step 4: all the ways to complete the graph; yields states with ``hidden``."""
     count = len(active)
     phi = {(a, b): pulses.between(a, b) for a in range(count) for b in range(a, count)}
@@ -329,17 +352,17 @@ def hidden_graphs(state, active, pulses, control, stats):
         stats.partial, stats.repeated, stats.rejected = search.partial_graphs, search.repeated, search.rejected
         control.check(message)
 
-    search.check = check
+    search.check, record.search = check, search
     for graph in search.run():
         new = state.copy()
-        new.hidden, new.active = graph, list(active)
+        new.hidden, new.active, new.node = graph, list(active), search.found
         _record_layers(new, phi)
         yield new
     check()
 
 
 def _record_layers(state, phi):
-    """One step for every layer; layers which only continue edges are joined to the next one."""
+    """One step for every layer."""
     g, names, L = state.hidden, state.names, state.measure
     number = sum(1 for nu in state.nu if nu > 2)
     label = {}
@@ -348,84 +371,84 @@ def _record_layers(state, phi):
             number += 1
             label[x] = f"x{number}"
     state.hidden_names = label
-    last, first = max(g.layer), 1
+    last = max(g.layer)
     for j in range(1, last + 1):
         new = [x for x in range(len(g.nu)) if g.layer[x] == j]
         branching = [x for x in new if g.nu[x] > 2]
         inside = [(x, y, m) for x in new for y, m in g.near[x].items() if y >= x and g.layer[y] == j]
         ended = [x for x in new if g.nu[x] == 2 and (sum(g.roots[x]) if j == 1 else
                                                     sum(m for y, m in g.near[x].items() if g.layer[y] < j)) == 2]
-        if not (branching or inside or ended or j == last):
-            continue
-        layers = f"layer {j}" if first == j else f"layers {first}–{j}"
-        lines = [f"{layers[0].upper()}{layers[1:]}: the points at the distance " + (f"{L(first)}" if first == j else
-                 f"{L(first)} … {L(j)}") + " from the found vertices. They are tested by the pulses which go "
-                 f"{j} step{'s' if j > 1 else ''} into the unknown part and back: F(k), k ≤ {2 * j - 1}."]
+        path, choice = ".".join(map(str, g.history[:j])), g.history[j - 1]
+        lines = [f"Layer {j}: the points at the distance {L(j)} from the found vertices. They are tested by the pulses which go "
+                 f"{j} step{'s' if j > 1 else ''} into the unknown part and back: F({2 * j - 2}) and F({2 * j - 1})."]
+        lines.append(f"Partial graph {path}: " + ("" if j == 1 else f"the partial graph {'.'.join(map(str, g.history[:j - 1]))} is continued by ")
+                     + f"the choice {choice} of the layer {j}."
+                     + (f" The choice{'s' if choice > 2 else ''} {'1' if choice == 2 else f'1–{choice - 1}'} of this layer agree"
+                        f"{'s' if choice == 2 else ''} with these pulses as well and {'was' if choice == 2 else 'were'} tried before."
+                        if choice > 1 else ""))
         for x in branching:
             back = [f"{names[state.active[v]]}" for v, m in enumerate(g.roots[x]) for _ in range(m)] if j == 1 else \
                 [_name(g, y, label) for y, m in g.near[x].items() if g.layer[y] < j for _ in range(m)]
-            lines.append(f"{label[x]}: valence {g.nu[x]}, reached by {len(back)} edge{'s' if len(back) != 1 else ''}"
-                         + (f" from {', '.join(back)}" if j == 1 else "") + ".")
+            lines.append(f"{label[x]} = {g.name(x)}: valence {g.nu[x]}, reached by {len(back)} edge{'s' if len(back) != 1 else ''} "
+                         f"from {', '.join(back)}.")
         plain = len(new) - len(branching) - len(ended)
         if plain:
             lines.append(f"Points of valence 2, where an edge only goes on: {plain}.")
         if ended:
             lines.append(f"Edges which meet in a point of this layer: {len(ended)}.")
-        joined = {}
         for x, y, m in inside:
-            a, b = sorted((_name(g, x, label), _name(g, y, label)), reverse=True)
-            where = f"at {a}" if x == y else "between points of valence 2" if a == b else f"between {a} and {b}"
-            kind = "loop" if x == y else "piece"
-            joined[kind, where] = joined.get((kind, where), 0) + (m // 2 if x == y else m)
-        for (kind, where), count in joined.items():
-            lines.append(f"Inside the layer: {count} {kind}{'s' if count > 1 else ''} of length {L(1)} {where}.")
-        tried = [g.history[k - 1] for k in range(first, j + 1)]
-        if max(tried) > 1:
-            lines.append(f"There are other choices which agree with these pulses; {sum(tried) - len(tried)} of them were "
-                         "tried before this one.")
+            what = f"loop at {_name(g, x, label)}" if x == y else f"piece between {_name(g, x, label)} and {_name(g, y, label)}"
+            count = m // 2 if x == y else m
+            lines.append(f"Inside the layer: {what}, length {L(1)}" + (f" ({count} times)" if count > 1 else "") + ".")
         if j == last:
             lines.append("There are no open edges, the sum of the valences is the one given by the response, and all the "
                          "other pulses agree as well.")
         table = {}
         for (a, b), values in phi.items():
-            table[names[state.active[a]], names[state.active[b]]] = [text(values(k) * 2 ** (k + 1)) for k in
-                                                                     range(2 * first - 2, 2 * j)]
-        title = (f"Hidden {'vertex' if len(branching) == 1 else 'vertices'} {', '.join(label[x] for x in branching)}"
-                 if branching else "The edges are closed" if j == last else "Edges meet")
-        state.record("L", f"{title}: {layers}", lines, times=True, layer=j, table=table)
-        state.steps[-1].first = 2 * first - 2
-        first = j + 1
+            table[names[state.active[a]], names[state.active[b]]] = [text(values(k) * 2 ** (k + 1)) for k in (2 * j - 2, 2 * j - 1)]
+        title = (f"hidden {'vertex' if len(branching) == 1 else 'vertices'} {', '.join(label[x] for x in branching)}"
+                 if branching else "the edges are closed" if j == last else "edges meet" if inside or ended else "the edges go on")
+        state.record("L", f"Layer {j}: {title}", lines, times=True, layer=j, table=table)
+        state.steps[-1].first = 2 * j - 2
     state.steps[-1].open = (0,) * len(state.v)
 
 
 def _name(g, x, label):
-    return label.get(x, "a point of valence 2")
+    return label.get(x, g.name(x))
 
 
-def solve(space, measure=str, control=None, stats=None):
+def solve(space, measure=str, control=None, stats=None, record=None):
     """Generator of the states which describe the Kirchhoff graphs with the given response (some may be isometric).
 
     If it runs to the end, every Kirchhoff graph with the lengths in h*N and this response was given (Theorem 1).
     """
-    control, stats = control or Control(), stats or Statistics()
+    control, stats, record = control or Control(), stats or Statistics(), record or Record()
     state, reason = _start(space, measure)
     if state is None:
+        record.failure = reason
         raise ValueError(reason)
+    record.state = state
     while any(o == 1 for o in state.op):
         control.check()
         if not _pass(state, stats):
+            record.failure = f"the vector found in Step 2 is not the vector of a vertex: {state.reason}"
             return
     active = [j for j in range(len(state.v)) if state.op[j] > 0]
     if not active:
         if len(state.v) == space.N:
             yield state
+        else:
+            record.failure = f"there are no open edges, but only {len(state.v)} vertices, and the dimension is {space.N}"
         return
     if state.left <= 0:
+        record.failure = "there are open edges, but the sum of the valences of the found vertices is already the whole one"
         return
     control.check(f"Step 3: {len(state.v)} vertices found, {len(active)} with open edges")
     pulses = _Pulses(state, active, control.check)
+    record.active, record.pulses = active, pulses
     F = pulses.passage_numbers(2 * space.N + 2)
-    found, why, pair = close(state, active, F)
+    found, why, pair = close(state, active, F, record.closing)
+    record.closing.append(("result", found, why))
     chosen = {pair: f for pair, f in F.items() if pair[0] != pair[1]} or F
     table = {(state.names[x], state.names[y]): [text(e) for e in f[:7]] for (x, y), f in chosen.items()}
     before = state
@@ -447,4 +470,4 @@ def solve(space, measure=str, control=None, stats=None):
         contact = pair if pair and pair[2] else ()
         state.record("C?", "Comparing the waves: closing is not possible", [f"{why[0].upper()}{why[1:]}."], times=True,
                      table=table, contact=contact)
-    yield from hidden_graphs(state, active, pulses, control, stats)
+    yield from hidden_graphs(state, active, pulses, control, stats, record)

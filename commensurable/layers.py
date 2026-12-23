@@ -14,6 +14,10 @@ and their edges to X_(j-1)) are possible, and those with k = 2j-1 the edges insi
 excludes most of the choices at once. Partial graphs which differ only by an isomorphism are considered once.
 
 The search is complete: it gives all the graphs with the given numbers Phi and the given sum of the valences.
+
+Numbering, the same in the whole program: a partial graph with the layers 1..j has the number c_1.c_2. ... .c_j, where c_i is the number of
+the choice made in the layer i after the choices c_1, ..., c_(i-1). So 3.1 is the first way to add the second layer to the partial graph 3.
+The vertices of the layer j are y j.1, y j.2, ...
 """
 from dataclasses import dataclass, field
 
@@ -34,9 +38,40 @@ class Partial:
     ends: list = field(default_factory=list)          # and the numbers of the open ends
     history: tuple = ()                               # for every layer: which of the admissible choices it was
 
+    @property
+    def number(self):
+        """The number of the partial graph: one number for every layer, e.g. 3.1."""
+        return ".".join(map(str, self.history))
+
+    def name(self, x):
+        """The name of the vertex x: y, its layer, its number in the layer."""
+        return f"y{self.layer[x]}.{x - self.layer.index(self.layer[x]) + 1}"
+
     def copy(self):
         return Partial(self.nu[:], [dict(d) for d in self.near], self.roots[:], self.layer[:], self.psi[:], self.front[:],
                        self.ends[:], self.history)
+
+
+class Node:
+    """The record of the search (shown by ``details.py``). Two kinds of nodes alternate in the tree:
+
+    graph       a partial graph whose layers 1..``layer`` are chosen; the root has no layers. ``edges`` are the edges inside its
+                last layer, ``ends`` the open ends there. ``old``, ``rest``, ``inside``, ``budget``: the numbers for the next layer.
+    vertices    a choice of the vertices of the next layer: ``columns``; ``target``: what the edges inside have to give.
+
+    ``status``: "" (continued), "rejected" (``why``), "repeated", "found". ``done``: all the continuations were considered.
+    ``alive``: a graph was found below. ``missing``: the number of the children which are not recorded. ``same``: for "repeated"
+    the node considered before; for "found" the number of the graph.
+    """
+    __slots__ = ("kind", "parent", "children", "graph", "layer", "columns", "edges", "ends", "old", "rest", "inside", "budget",
+                 "target", "status", "why", "done", "alive", "missing", "same")
+
+    def __init__(self, kind, parent, graph, layer, **data):
+        self.kind, self.parent, self.graph, self.layer = kind, parent, graph, layer
+        self.children, self.status, self.why, self.done, self.alive, self.missing, self.same = [], "", (), False, False, 0, None
+        self.columns = self.edges = self.ends = self.old = self.rest = self.inside = self.budget = self.target = None
+        for key, value in data.items():
+            setattr(self, key, value)
 
 
 class _Cached:
@@ -68,10 +103,37 @@ class LayerSearch:
         self.check = check or (lambda message=None: None)
         self.partial_graphs = self.rejected = self.repeated = self.ticks = 0
         self.seen = {}
+        self.recorded, self.limit = 0, 4000               # nodes of the record; paths to the graphs found are always kept
+        self.root = Node("graph", None, Partial(ends=self.opened[:]), 0, ends=self.opened[:])
+        self.found = None                                 # the node of the last graph found
+        self.difference = None                            # (k, v, w, value) where the last final test failed
 
     def run(self):
-        start = Partial(ends=self.opened[:])
-        yield from self._layer(start, 1)
+        yield from self._layer(self.root.graph, 1, self.root)
+
+    def _node(self, kind, parent, graph, layer, **data):
+        node = Node(kind, parent, graph, layer, **data)
+        if self.recorded < self.limit:
+            self.recorded += 1
+            parent.children.append(node)
+        else:
+            parent.missing += 1
+        return node
+
+    @staticmethod
+    def _keep(node):
+        """The path to a graph found is recorded in any case."""
+        while node is not None:
+            node.alive = True
+            above = node.parent
+            if above is not None and not any(child is node for child in above.children):
+                above.children.append(node)
+                above.missing -= 1
+            node = above
+
+    @staticmethod
+    def _reject(node, *why):
+        node.status, node.why, node.done = "rejected", why, True
 
     def _tick(self):
         self.ticks += 1
@@ -91,13 +153,14 @@ class LayerSearch:
         return out
 
     # -- one layer -------------------------------------------------------------
-    def _layer(self, g, j):
-        """Adds the layer j to a graph whose layers < j are complete; yields complete graphs."""
+    def _layer(self, g, j, node):
+        """Adds the layer j to a graph whose layers < j are complete; yields complete graphs. ``node`` is its record."""
         self.partial_graphs += 1
         self.check(f"Step 4, layer {j}: {self.partial_graphs} partial graphs, {self.repeated} repetitions")
-        budget = self.left - sum(g.nu)
+        budget = node.budget = self.left - sum(g.nu)
         if sum(g.ends) > budget:
             self.rejected += 1
+            self._reject(node, "length", sum(g.ends), budget)
             return
         if j == 1:
             sources = [tuple(fmpq(int(v == w)) for w in range(self.p)) for v in range(self.p)]     # s_v(x) = m_vx
@@ -112,8 +175,10 @@ class LayerSearch:
                     if row[v] and row[w]:
                         total -= g.nu[x] * row[v] * row[w]
                 rest.append(total)
+        node.old, node.rest = old, rest
         if any(e < 0 for e in rest):
             self.rejected += 1
+            self._reject(node, "vertices")
             return
         inside = []                                       # Phi(2j-1) without the edges at the new layer
         for v, w in self.pairs:
@@ -124,8 +189,10 @@ class LayerSearch:
                         if old[y][w]:
                             total -= m * row[v] * old[y][w]
             inside.append(total)
+        node.inside = inside
         if any(e < 0 for e in inside):
             self.rejected += 1
+            self._reject(node, "edges")
             return
         choice = 0
         for columns in self._vertices(g.ends, sources, rest, budget):
@@ -150,11 +217,14 @@ class LayerSearch:
                             back[v] += m * old[x][v]
                 for q, (v, w) in enumerate(self.pairs):
                     target[q] -= back[v] * new.psi[y][w] + new.psi[y][v] * back[w]
+            free = [nu - sum(column) for column, nu, _ in columns]
+            chosen = self._node("vertices", node, new, j, columns=columns, ends=free, target=target)
             if any(e < 0 for e in target):
                 self.rejected += 1
+                self._reject(chosen, "edges")
                 continue
-            free = [nu - sum(column) for column, nu, _ in columns]
-            if self._repeated(new, n, free, (j, 0)):
+            if self._repeated(new, n, free, (j, 0), chosen):
+                chosen.status, chosen.done = "repeated", True
                 continue
             for edges, ends in self._edges(new, n, free, target):
                 graph = new.copy()
@@ -164,18 +234,28 @@ class LayerSearch:
                         graph.near[x][x] = 2 * m
                     else:
                         graph.near[x][y] = graph.near[y][x] = m
-                if edges and self._repeated(graph, n, ends, (j, 1)):
+                leaf = self._node("graph", chosen, graph, j, edges=edges, ends=ends)
+                if edges and self._repeated(graph, n, ends, (j, 1), leaf):
+                    leaf.status, leaf.done = "repeated", True
                     continue
                 choice += 1
                 graph.front = [n + a for a, r in enumerate(ends) if r]
                 graph.ends = [r for r in ends if r]
                 graph.history = g.history + (choice,)
                 if graph.front:
-                    yield from self._layer(graph, j + 1)
-                elif sum(graph.nu) == self.left and self._final(graph):
+                    yield from self._layer(graph, j + 1, leaf)
+                elif sum(graph.nu) != self.left:
+                    self.rejected += 1
+                    self._reject(leaf, "sum", sum(graph.nu))
+                elif self._final(graph):
+                    leaf.status, leaf.done, self.found = "found", True, leaf
+                    self._keep(leaf)
                     yield graph
                 else:
                     self.rejected += 1
+                    self._reject(leaf, "pulse", *self.difference)
+            chosen.done = True
+        node.done = True
 
     def _vertices(self, ends, sources, rest, budget):
         """All the sets of new vertices (edges to the ends, valence, s) with sum s_v s_w / nu = rest.
@@ -355,13 +435,14 @@ class LayerSearch:
                     if row[v] and first[x][w]:
                         total += g.nu[x] * row[v] * first[x][w]
                 if total != self.phi[v, w](k):
+                    self.difference = (k, v, w, total)
                     return False
             psi = self._advance(g, psi)
         return True
 
     # -- repetitions -------------------------------------------------------------
-    def _repeated(self, g, n, ends, stage):
-        """Was a partial graph isomorphic to this one (the found vertices being fixed) considered before?"""
+    def _repeated(self, g, n, ends, stage, node):
+        """Was a partial graph isomorphic to this one (the found vertices being fixed) considered before? ``node`` is its record."""
         size = len(g.nu)
         ends = [0] * n + list(ends)
         color = [hash((g.nu[x], g.roots[x], g.layer[x], ends[x])) for x in range(size)]
@@ -375,10 +456,11 @@ class LayerSearch:
         key = (stage, tuple(sorted(color)))
         bucket = self.seen.setdefault(key, [])
         record = (color, g.near, (g.nu, g.roots, g.layer, ends))
-        if any(_isomorphic(record, other) for other in bucket):
+        node.same = next((before for other, before in bucket if _isomorphic(record, other)), None)
+        if node.same is not None:
             self.repeated += 1
             return True
-        bucket.append(record)
+        bucket.append((record, node))
         return False
 
 

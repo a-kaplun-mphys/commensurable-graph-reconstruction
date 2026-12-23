@@ -9,7 +9,8 @@ import time
 from fractions import Fraction
 
 from . import graphs
-from .examples import EXAMPLES, random_graph
+from .details import Details, details_text
+from .examples import EXAMPLES, impossible, random_graph
 from .procedure import Run, from_graph, from_response, load_edges, reconstruct, response_to_dict
 
 # |Gamma|, p: graphs, visible after gluing, not visible, found by Steps 1-3 only; all of them are found
@@ -84,6 +85,50 @@ def test_examples():
             assert {s.relation for s in run.solutions} == {"different", "gluing", "isometric"}
 
 
+def check_details(run):
+    """In the detailed record no check fails on the way to a graph, and every rejected choice has a check which fails."""
+    count, ways, numbers = 0, set(), set()
+    details = Details(run, None)
+    queue = details.items()
+    for item in queue:
+        parts = dict(item.parts())
+        failed = [line for kind, line in parts.get("Checked", ()) if kind == "bad"]
+        if item.node is None:
+            assert not failed or item.status == "bad" or item.key == "C" and item.result == "hidden vertices", (item.title, failed)
+        elif item.node.alive:
+            assert not failed, (item.title, failed)
+        elif item.status in ("bad", "same") and not item.has_children:
+            assert failed, item.title
+        if item.node is not None and item.node.status == "found":
+            ways.add(item.node.same)
+        if item.title.startswith("Layer") and item.node is not None and item.node.kind == "graph" and item.node.status != "repeated":
+            parts = item.node.graph.history                                               # one number for every layer
+            assert len(parts) == item.node.layer and item.title.startswith(f"Layer {len(parts)}, choice {item.node.graph.number}:")
+            assert parts[:-1] == item.node.parent.parent.graph.history and item.node.graph.number not in numbers
+            numbers.add(item.node.graph.number)
+        count += 1
+        queue.extend(item.children())
+    hidden = {k for k, s in enumerate(run.solutions) if s.found.state.hidden is not None}
+    assert hidden <= ways, (hidden, ways)
+    for solution in run.solutions:                                                        # the steps of every graph
+        for k in range(len(solution.found.steps)):
+            items = details.of_step(solution, k)
+            assert items and all(item.parts() for item in items)
+    assert all(solution_title in details_text(run) for solution_title in (f"Graph {k + 1}" for k in range(len(run.solutions))))
+    return count
+
+
+def test_details():
+    count = sum(check_details(reconstruct(from_graph(load_edges(data)), wanted=None)) for data in EXAMPLES.values())
+    for seed in range(8):
+        count += check_details(reconstruct(from_graph(load_edges(random_graph(5, 2, 4, 3, seed)))))
+        count += check_details(reconstruct(from_graph(load_edges(random_graph(4, 1, 5, 2, seed))), wanted=None))
+    main = reconstruct(from_graph(load_edges(EXAMPLES["main example of the article (Figure 1)"])), wanted=None)
+    numbered, _, _ = Details._entries(main.record.search.root)
+    assert [leaf.graph.number for _, leaf in numbered] == [str(k) for k in range(1, 11)]     # the ten choices of Section 5.5
+    return f"{count} entries"
+
+
 def test_hidden():
     """Random graphs with hidden vertices, found again without knowing them."""
     for seed in range(12):
@@ -130,6 +175,25 @@ def test_random_generator():
     raise AssertionError("an impossible random graph was made")
 
 
+def test_random_simple():
+    """Without loops, without multiple edges, without both: a graph is made whenever there is one."""
+    small = [(n, b, c) for n in range(1, 8) for b in range(1, 5) for c in range(9)]
+    for loops, multiple in ((False, False), (False, True), (True, False)):
+        for seed, numbers in enumerate(small * 3 + [(400, 90, 170), (60, 3, 1700)]):
+            if impossible(*numbers, loops, multiple):
+                continue
+            edges = [(e["a"], e["b"], 1) for e in random_graph(*numbers, 3, seed, loops, multiple)["edges"]]
+            graphs.check(edges)
+            count, (interior, boundary, cycles) = graphs.valences(edges), numbers
+            assert len(graphs.boundary_of(edges)) == boundary and len(count) == interior + boundary
+            assert len(edges) - len(count) + 1 == cycles and all(n == 1 or n >= 3 for n in count.values())
+            assert loops or all(a != b for a, b, _ in edges), numbers
+            joined = [frozenset((a, b)) for a, b, _ in edges if a != b]
+            assert multiple or len(set(joined)) == len(joined), numbers
+    assert impossible(1, 5, 1, loops=False) and not impossible(1, 5, 1, multiple=False)
+    assert impossible(4, 3, 4, False, False) and not impossible(4, 3, 3, False, False)       # K_4 has three cycles
+
+
 def test_random_accessible():
     for seed in range(12):
         run = reconstruct(from_graph(load_edges(random_graph(5, 5, 3, 4, seed))))
@@ -164,8 +228,8 @@ def test_enumeration(boundary, interior):
 
 def main():
     full = "--full" in sys.argv[1:]
-    tests = [(test_lengths, ()), (test_random_generator, ()), (test_examples, ()), (test_response_only, ()), (test_random_accessible, ()),
-             (test_hidden, ()), (test_completeness, ())]
+    tests = [(test_lengths, ()), (test_random_generator, ()), (test_random_simple, ()), (test_examples, ()), (test_response_only, ()), (test_random_accessible, ()),
+             (test_hidden, ()), (test_completeness, ()), (test_details, ())]
     tests += [(test_enumeration, key) for key in TABLE if full or key == (1, 2)]
     for test, arguments in tests:
         started = time.time()

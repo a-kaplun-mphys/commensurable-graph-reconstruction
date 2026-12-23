@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite the article and the software."
 title: "Commensurable Graph Reconstruction"
-version: 2.1.0
-date-released: 2026-12-22
+version: 2.4.0
+date-released: 2026-12-23
 authors:
   - family-names: Kaplun
     given-names: Aleksandr

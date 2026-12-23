@@ -30,12 +30,12 @@ class Trace(LayerSearch):
             out.append(f"y{x + 1} [layer {g.layer[x]}, valence {g.nu[x]}]: {', '.join(ends)}")
         return "; ".join(out)
 
-    def _layer(self, g, j):
+    def _layer(self, g, j, node):
         if j > 1:
             print(f"  layer{'s 1' + chr(8211) + str(j - 1) if j > 2 else ' 1'} chosen: {self.describe(g)}; open edges: "
                   + ", ".join(f"{m} at y{x + 1}" for x, m in zip(g.front, g.ends)))
         before = self.count
-        yield from super()._layer(g, j)
+        yield from super()._layer(g, j, node)
         if self.count == before:
             print(f"    no layer {j} agrees with Phi({2 * j - 2}), Phi({2 * j - 1}) and the total length")
 

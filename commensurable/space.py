@@ -151,13 +151,14 @@ class VertexSpace:
     def coordinates(self, x):
         """Eikonal coordinates tau_gamma(x): for a vertex vector, the distances to the boundary vertices."""
         if self._rows is None:
-            self._rows = []
+            every = []
             for c in self.c:
                 rows = []
                 for _ in range(self.N):
                     rows.append(c.transpose() * self.G)
                     c = self.A * c
-                self._rows.append(rows)
+                every.append(rows)
+            self._rows = every
         return tuple(next((k + 1 for k, w in enumerate(rows) if (w * x)[0, 0] != 0), None) for rows in self._rows)
 
     def vectors_of(self, unit_edges):

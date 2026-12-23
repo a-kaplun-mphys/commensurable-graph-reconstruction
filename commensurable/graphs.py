@@ -137,6 +137,13 @@ def hidden_vertices(edges):
     return sorted((v for v in inside if total[v] >= 3 and total[v] == inside[v]), key=_natural)
 
 
+def signature(edges):
+    """Equal for isometric graphs; only graphs with equal signatures have to be compared by ``isometry``."""
+    edges = erase_valence_two(edges)
+    count = valences(edges)
+    return tuple(sorted((n, a == b, *sorted((count[a], count[b]))) for a, b, n in edges))
+
+
 def isometry(first, second):
     """An isometry fixing the boundary: dictionary vertex -> vertex, or None. Valence-two vertices are erased."""
     first, second = erase_valence_two(first), erase_valence_two(second)

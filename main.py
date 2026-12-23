@@ -13,6 +13,7 @@ from commensurable.version import APP_NAME, CREDITS, __version__
 def self_check():
     """Imports everything and reconstructs an example."""
     import commensurable.gui  # noqa: F401
+    from commensurable.details import details_text
     from commensurable.examples import EXAMPLES, random_graph
     from commensurable.procedure import from_graph, load_edges, reconstruct
     run = reconstruct(from_graph(load_edges(EXAMPLES["main example of the article (Figure 1)"])), wanted=None)
@@ -21,6 +22,8 @@ def self_check():
     random_graph(40, 20, 30, 9)
     if not (run.complete and run.solutions and all(check.passed for check in run.solutions[0].checks)):
         raise RuntimeError("the example was not reconstructed")
+    if "This is the graph 1" not in details_text(run):
+        raise RuntimeError("the detailed record is not complete")
 
 
 def main(arguments):
