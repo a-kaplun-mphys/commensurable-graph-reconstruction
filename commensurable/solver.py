@@ -42,6 +42,8 @@ class Record:
     closing: list = field(default_factory=list)     # what was done in Step 3: ("edge", x, y, length, n, rest), ...
     count: int = 0            # how many of the numbers F are compared in Step 3
     search: object = None     # LayerSearch; its ``root`` is the record of Step 4
+    order: str = "layers"     # the order of Step 4, see layers.py
+    start: int = 2            # order "valence": the first bound of the valences
     peeling: object = None    # peeling.Peeling, if the leaves are peeled off instead of Steps 1 and 2
 
 
@@ -349,7 +351,7 @@ def hidden_graphs(state, active, pulses, last, control, stats, record):
     """Step 4: all the ways to complete the graph; yields states with ``hidden``. ``last``: the largest k needed."""
     count = len(active)
     phi = {(a, b): pulses.between(a, b) for a in range(count) for b in range(a, count)}
-    search = LayerSearch(phi, [int(state.op[x].p) for x in active], int(state.left.p), last)
+    search = LayerSearch(phi, [int(state.op[x].p) for x in active], int(state.left.p), last, order=record.order, start=record.start)
 
     def check(message=None):
         stats.partial, stats.repeated, stats.rejected = search.partial_graphs, search.repeated, search.rejected

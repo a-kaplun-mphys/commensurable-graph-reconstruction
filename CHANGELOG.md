@@ -3,6 +3,24 @@
 The version is stored in `commensurable/version.py`. Up to the version 2.0.0 the program was a part of the project
 [graph_propagation](https://github.com/a-kaplun-mphys/graph_propagation).
 
+## [2.8.0] – 2026-12-23
+
+### Added
+- Small valences first: the **first bound** of the valences can be chosen (a number in the window, `--start-valence` on the command line). The search begins
+  with all the valences up to it, then the bound grows by one each time.
+
+### Changed
+- The choices of a layer are listed with the bounds M, M + 1, …, 8, and then all at once (before: 2, 3, 4, 5, 6, 8, and then all at once).
+
+## [2.7.0] – 2026-12-23
+
+### Added
+- Option **small valences first** for Step 4 (`--small-first` on the command line): the partial graphs are considered in the order of increasing largest
+  valence of the new vertices, so the expensive part with large valences comes last. The graphs found are the same. In this order the
+  choices of a layer are listed in integers, with an additional test of the denominators, and states without a solution are remembered.
+- If such a search is stopped, the program says up to which valence it is complete.
+- Tests which compare both orders.
+
 ## [2.6.0] – 2026-12-23
 
 ### Added

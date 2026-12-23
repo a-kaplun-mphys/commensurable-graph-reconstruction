@@ -641,6 +641,11 @@ class Details:
                   "after the choice 3 of the layer 1.", "The numbers Φ(2j−2) and "
                   "Φ(2j−1) depend only on the first j layers (Proposition 6): Φ(2j−2) determines which vertices the layer j can have, "
                   "Φ(2j−1) which edges are inside of it.")
+        if search.order == "valence":
+            page.used(f"The order of the search: first all the partial graphs whose new vertices have valences ≤ {search.start}, then the bound grows by one "
+                      "each time. So the choices of a layer are numbered in this order, too.")
+            if not root.done and search.finished >= 2:
+                page.found(f"All the partial graphs with valences up to {search.finished} have been considered.")
         self._equations(page, root)
         self._next(page, root)
         page.found(f"Partial graphs considered: {search.partial_graphs}; rejected: {search.rejected}; skipped because an isomorphic one was "

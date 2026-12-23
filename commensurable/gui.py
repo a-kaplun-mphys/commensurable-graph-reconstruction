@@ -15,7 +15,7 @@ from .details import details_of, details_text
 from .drawing import curves, label_point, layers_layout, layout, part
 from .examples import EXAMPLES, impossible, random_graph
 from .procedure import (METHODS, RELATION, SHORT_RELATION, edges_text, from_graph, from_response, load_edges, load_types, names_text, number_text, reconstruct, report,
-                        report_short, found_as, response_to_dict, method_text, step_name, search_text, theorem_text)
+                        report_short, found_as, order_text, response_to_dict, method_text, step_name, search_text, theorem_text)
 from .solver import Cancelled, Control
 
 INK, MUTED, LINE, FAINT = "#111827", "#667085", "#98a2b3", "#e4e7ec"
@@ -93,6 +93,10 @@ GUIDE = """1. The graph
        at the distance j*h from the found vertices. Only the first j layers influence the pulses F(k) with k < 2j, so
        every layer is tested as soon as it is added, and wrong choices are dropped early.
    The response gives the amplitudes, the eikonals give the times.
+   Order of Step 4: usually every choice is followed to its end before the next one. With 'small valences first' the partial graphs are
+   considered in the order of increasing largest valence of the new vertices: at first all the valences up to the given number,
+   then the bound grows by one each time. The graphs found are the same, but the expensive part with large valences comes last,
+   so the first graph is usually found faster. If such a search is stopped, the program says up to which valence it is complete.
 
    Method 'leaf peeling' (S. Avdonin, P. Kurasov) instead of Steps 1 and 2: the first returns of the waves show the boundary
    edges, their lengths, the valences of their ends, and which of them have a common end. A vertex all of whose edges except
@@ -188,6 +192,8 @@ class ReconstructionGUI:
         self._cells, self._waiting, self._reduced, self._drawn_grid = {}, None, {}, None
         self.detailed = tk.BooleanVar(value=False)
         self.method = tk.StringVar(value=METHODS["space"])
+        self.small_first = tk.BooleanVar(value=False)       # the order of Step 4
+        self.start_valence = tk.StringVar(value="2")
         self.random_loops, self.random_multiple = tk.BooleanVar(value=True), tk.BooleanVar(value=True)
         self.glued = tk.BooleanVar(value=False)
         self._build()
@@ -219,6 +225,7 @@ class ReconstructionGUI:
         menu.add_separator()
         for name in METHODS.values():
             menu.add_radiobutton(label="Method: " + name, variable=self.method, value=name)
+        menu.add_checkbutton(label="Step 4: small valences first", variable=self.small_first)
         menu.add_separator()
         menu.add_checkbutton(label="Show every detail of the steps", variable=self.detailed, command=self._fill_explanation)
         menubar.add_cascade(label="Compute", menu=menu)
@@ -404,8 +411,25 @@ class ReconstructionGUI:
         detailed.pack(side=tk.LEFT, padx=(8, 0))
         Tooltip(detailed, "In the tab Procedure: what is used, computed, found and checked in every step, with all the numbers. "
                           "The tab Details always contains the whole record, with the choices which were rejected.")
+        row = ttk.Frame(box)
+        row.pack(fill=tk.X, pady=(2, 0))
+        small = ttk.Checkbutton(row, text="small valences first: ≤", variable=self.small_first)
+        small.pack(side=tk.LEFT)
+        Tooltip(small, "The order of Step 4. The partial graphs are considered in the order of increasing largest valence of the new vertices, so the "
+                       "expensive part with large valences comes last. Usually the first graph is found faster. The graphs found are the same, in another "
+                       "order. If the search is stopped, the program says up to which valence it is complete.")
+        start = ttk.Spinbox(row, textvariable=self.start_valence, from_=2, to=99, width=3)
+        start.pack(side=tk.LEFT, padx=4)
+        Tooltip(start, "The first bound: the search begins with all the valences up to this number, then the bound grows by one each time. "
+                       "If you know that the hidden vertices have valences up to n, a natural choice is n.")
+        ttk.Label(row, text="then +1 each time").pack(side=tk.LEFT)
+
+        def switch(*_):
+            start.configure(state="normal" if self.small_first.get() else "disabled")
+        self.small_first.trace_add("write", switch)
+        switch()
         self.progress = ttk.Label(box, text="", foreground="#1d4ed8", wraplength=354, justify="left")
-        self.progress.pack(anchor="w", pady=(4, 0))
+        self.progress.pack(anchor="w")
 
     @staticmethod
     def _list(parent, column, title):
@@ -1344,12 +1368,20 @@ class ReconstructionGUI:
             hint = ("\n\nAdd or delete edges, or change the type below the list of the vertices." if self.wrong or self.unfinished else "")
             messagebox.showerror("Reconstruct", str(error) + hint)
             return
+        order, first = "valence" if self.small_first.get() else "layers", 2
+        if order == "valence":
+            text = self.start_valence.get().strip()
+            if not text.isdecimal() or int(text) < 2:
+                messagebox.showerror("Reconstruct", "Small valences first: the search has to begin with a whole number, 2 or more"
+                                     + (f", not “{text}”." if text else "."))
+                return
+            first = int(text)
         self._stop_playing()
         self.stop_flag = threading.Event()
         flag, results, limit = self.stop_flag, self.queue, TIME_LIMITS[self.time_limit.get()]
         method = next(key for key, name in METHODS.items() if name == self.method.get())
         if run is not None:                                      # the window goes on showing the old one
-            run = replace(run, solutions=[], status="", complete=False, method=method)
+            run = replace(run, solutions=[], status="", complete=False, method=method, order=order, start=first)
         end = None if limit is None else time.time() + limit
         found = [0]
 
@@ -1370,7 +1402,7 @@ class ReconstructionGUI:
                 if data is None:
                     progress("The response of the graph…")
                     data = from_graph(edges, control.check)
-                    data.method = method
+                    data.method, data.order, data.start = method, order, first
                 reconstruct(data, control, wanted=wanted, on_solution=on_solution)
                 results.put(("done", flag, (data, wanted is None)))
             except Cancelled:                                    # stopped while the response was being computed
@@ -1474,7 +1506,7 @@ class ReconstructionGUI:
             self._choose(0)
             self.tabs.select(self.all_tab if everything else self.steps_tab)
         if everything or not number:
-            text = f"{search_text(run)} {spent}."
+            text = f"{search_text(run, short=True)} {spent}."
             if everything and number and not run.complete:
                 text = f"Found: {number}. " + text
         else:
@@ -2054,7 +2086,7 @@ class ReconstructionGUI:
                                 f"pieces of length {number_text(run.h)}, with {p.distinct} different vectors.\n", "muted")
         s = run.stats
         text.insert(tk.END, method_text(run) + "\n", "muted")
-        text.insert(tk.END, f"Search: partial graphs in Step 4: {s.partial}, contradictions: {s.rejected}, "
+        text.insert(tk.END, f"Search{order_text(run)}: partial graphs in Step 4: {s.partial}, contradictions: {s.rejected}, "
                             f"repetitions skipped: {s.repeated}; time {run.seconds:.1f} s.\n", "muted")
         text.configure(state=tk.DISABLED)
 

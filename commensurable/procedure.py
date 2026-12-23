@@ -209,6 +209,8 @@ class Run:
     pulses: list
     edges: list = None             # integer edges of the given graph, None if only the response is given
     method: str = "space"          # how the first part of the graph is found, see METHODS
+    order: str = "layers"          # the order of the search in Step 4: "layers" or "valence" (small valences first)
+    start: int = 2                 # order "valence": the first bound of the valences, then it grows by one
     space: VertexSpace = None      # with the leaf peeling it is computed only if it is needed for the comparison of the graphs
     space_seconds: float = 0.0
     picture: Picture = None
@@ -352,7 +354,7 @@ def reconstruct(run, control=None, wanted=1, on_solution=None):
     """Runs the procedure until ``wanted`` pairwise not isometric graphs are found; None: until its end."""
     control = control or Control()
     started = time.time()
-    run.stats, run.status, run.complete, run.record, run.families, run.known = Statistics(), "running", False, Record(), [], {}
+    run.stats, run.status, run.complete, run.record, run.families, run.known = Statistics(), "running", False, Record(order=run.order, start=run.start), [], {}
     try:
         if run.method == "peeling":
             states = peel(run.pulses, run.boundary, run.measure, control, run.stats, run.record)
@@ -419,8 +421,13 @@ def method_text(run):
             "article from the recalculated data.")
 
 
-def search_text(run):
-    """Was the search complete?"""
+def order_text(run):
+    """The order of Step 4 if it is not the usual one."""
+    return f" (small valences first: ≤ {run.start}, then one more each time)" if run.order == "valence" else ""
+
+
+def search_text(run, short=False):
+    """Was the search complete?  short: for the narrow panel of the window."""
     n = len(run.solutions)
     if run.status == "running":
         return f"The search is running: {n} graph{'s' if n != 1 else ''} found so far."
@@ -429,9 +436,14 @@ def search_text(run):
             return "The search is complete: no Kirchhoff graph with this step has the given response."
         many = "exactly one Kirchhoff graph" if n == 1 else f"exactly {n} Kirchhoff graphs"
         return f"The search is complete: there {'is' if n == 1 else 'are'} {many} with lengths in hN, h = {number_text(run.h)}, and this response."
+    search, known = run.record.search, ""
+    if search is not None and search.order == "valence" and search.finished >= 2:
+        known = f" But it is complete up to the valence {search.finished}{'.' if short else ': '}"
+        known += "" if short else (f"there is no other graph in which all the vertices found in Step 4 have valences ≤ {search.finished}." if n else
+                  f"there is no graph in which all the vertices found in Step 4 have valences ≤ {search.finished}.")
     if n == 0:
-        return "The search was stopped before a graph was found."
-    return "The search was not continued to its end: there may be other graphs with this response."
+        return "The search was stopped before a graph was found." + known
+    return "The search was not continued to its end: there may be other graphs with this response." + known
 
 
 def edges_text(run, edges):
@@ -487,7 +499,7 @@ def report(run):
         lines += [f"    {'ok  ' if c.passed else 'FAIL'} {c.text}" for c in solution.checks]
         lines += ["    " + RELATION[solution.relation]]
     lines += ["", "SEARCH", "  " + search_text(run),
-              f"  Step 4: partial graphs {s.partial}, contradictions: {s.rejected}, "
+              f"  Step 4{order_text(run)}: partial graphs {s.partial}, contradictions: {s.rejected}, "
               f"repetitions skipped: {s.repeated}; {run.seconds:.1f} s"]
     return "\n".join(lines)
 
@@ -532,6 +544,10 @@ def main(arguments=None):
                         help="the detailed record: what is used, computed, found and checked at every step")
     parser.add_argument("--method", choices=list(METHODS), default="space",
                         help="space: vertex space (Kaplun, Belishev); peeling: leaf peeling (Avdonin, Kurasov), then Steps 3 and 4 if there are cycles")
+    parser.add_argument("--small-first", action="store_true",
+                        help="Step 4: partial graphs with small valences first; usually faster")
+    parser.add_argument("--start-valence", type=int, metavar="N",
+                        help="small valences first: begin with all the valences up to N (usually 2), then increase the bound by one")
     options = parser.parse_args(arguments)
     if options.example:
         run = from_graph(load_edges(EXAMPLES[options.example]))
@@ -549,7 +565,10 @@ def main(arguments=None):
             parser.error(str(error))
     else:
         parser.error("give a file or --example")
-    run.method = options.method
+    if options.start_valence is not None and options.start_valence < 2:
+        parser.error("the valences of interior vertices are at least 2")
+    run.method, run.start = options.method, options.start_valence or 2
+    run.order = "valence" if options.small_first or options.start_valence else "layers"
     run = reconstruct(run, wanted=None if options.all else 1)
     if options.details:
         from .details import details_text

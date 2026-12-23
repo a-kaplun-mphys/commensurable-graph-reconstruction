@@ -40,6 +40,24 @@ one the edges inside the layer. So a wrong choice is dropped at once instead of 
 guessed. To save time, choices are excluded while the layer is being composed, independent parts of a layer are solved
 separately, and partial graphs which differ only by an isomorphism are considered once.
 
+**Order of the search.** Usually every choice is followed to its end before the next one is considered. With the option *small valences first* the
+partial graphs are considered in the order of increasing largest valence of the new vertices: first all those with valences ≤ M, then the bound grows by
+one each time. The number M is chosen in the window (2 at first, `--start-valence M` on the command line); if the hidden vertices are known to have
+valences up to n, M = n is a natural choice. The number of the ways to divide the edges between new vertices grows quickly with the valences which are allowed,
+so the expensive part comes last. The graphs found and the number of the partial graphs are the same in both orders. In this order the layers are
+listed in integers, and states without a solution are remembered. If the search is stopped, the program says up to which valence it is complete.
+
+For 54 random graphs with 5–10 interior vertices, 1–3 boundary vertices and 6–8 cycles (at most 8 s for each):
+
+| | usual order | small valences first |
+|---|---|---|
+| first graph | 51 of 54 found, 53 s together | 53 of 54 found, 26 s together |
+| all graphs | 36 of 54 finished, 185 s together | 39 of 54 finished, 179 s together |
+
+(M = 2; for the first graph M = 4 gives the same.) For single graphs the usual order can be faster. Up to the valence 8 (or M, if it is larger) the choices of a
+layer are listed anew for every bound. For larger valences they are listed once and only considered in this order, since repeated lists make the search
+for all graphs much slower. The computations of the article use the usual order.
+
 **Numbering.** It is the same in the window, in the report and in the saved record, and it follows the layers. A partial graph has one number
 for every layer: 3.1 is the choice 1 of the layer 2 after the choice 3 of the layer 1, and 3.1.2 continues it by the choice 2 of the layer 3.
 Only different partial graphs are numbered; a repetition refers to the number of the one it repeats. The vertices of the layer j are
@@ -81,7 +99,7 @@ similar speed: peeling is faster if there are few boundary vertices and slower i
   parallel edges are allowed). Vertices of valence one are the boundary; if the chosen type of a vertex does not
   agree with its valence, it is marked and the reconstruction does not start. Lengths: `2`, `0.7`, `5/3`, `3*sqrt(2)`;
   their ratios must be rational.
-  **Method**: the vertex space or leaf peeling. **Reconstruct** (F5) finds one graph, **Find all graphs** all of
+  **Method**: the vertex space or leaf peeling. **Small valences first**: the order of Step 4, with the first bound of the valences. **Reconstruct** (F5) finds one graph, **Find all graphs** all of
   them; **Stop** (Esc); time limit.
 * **Given graph**: the picture; vertices can be dragged. Hidden vertices are orange.
 * **Procedure**: the graph found so far, step by step (◀ ▶, slider, Play). Orange: found in this step; green: found before;
@@ -111,8 +129,10 @@ python -m commensurable.procedure graph.json         # report on stdout
 python -m commensurable.procedure graph.json --all   # all the graphs with this response
 python -m commensurable.procedure graph.json --all --details      # with the detailed record of every step
 python -m commensurable.procedure graph.json --method peeling     # leaf peeling instead of Steps 1 and 2
+python -m commensurable.procedure graph.json --small-first        # Step 4: small valences first
+python -m commensurable.procedure graph.json --start-valence 4    # the same, beginning with all the valences up to 4
 python -m commensurable.procedure --example "main example of the article (Figure 1)"
-python -m commensurable.tests                        # tests (about 15 s); --full: also the enumerations of the article
+python -m commensurable.tests                        # tests (about 20 s); --full: also the enumerations of the article
 ```
 
 From other programs:

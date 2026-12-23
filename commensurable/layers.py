@@ -15,15 +15,23 @@ excludes most of the choices at once. Partial graphs which differ only by an iso
 
 The search is complete: it gives all the graphs with the given numbers Phi and the given sum of the valences.
 
+The order of the search. "layers": every choice is followed to its end before the next one is considered. "valence": the partial graphs are
+considered in the order of increasing largest valence of their vertices; first all those with valences <= ``start`` (2 or more), then the bound grows
+by one each time. Both orders give the same partial graphs. The number of the ways to divide the edges between new vertices grows quickly with the
+valences which are allowed, so in the second order the expensive part comes last, and a graph with small valences is usually found soon. If such
+a search is stopped, all the graphs up to a certain valence have been found (``LayerSearch.finished``).
+
 Numbering, the same in the whole program: a partial graph with the layers 1..j has the number c_1.c_2. ... .c_j, where c_i is the number of
 the choice made in the layer i after the choices c_1, ..., c_(i-1). So 3.1 is the first way to add the second layer to the partial graph 3.
 The vertices of the layer j are y j.1, y j.2, ...
 """
 from dataclasses import dataclass, field
+from math import gcd, lcm
 
 from flint import fmpq
 
 ZERO = fmpq(0)
+LISTED = 8    # order "valence": up to this valence the choices of a layer are listed anew for every bound; for larger ones all at once (much faster)
 
 
 @dataclass
@@ -63,12 +71,13 @@ class Node:
     ``alive``: a graph was found below. ``missing``: the number of the children which are not recorded. ``same``: for "repeated"
     the node considered before; for "found" the number of the graph.
     """
-    __slots__ = ("kind", "parent", "children", "graph", "layer", "columns", "edges", "ends", "old", "rest", "inside", "budget",
+    __slots__ = ("holds", "count", "kind", "parent", "children", "graph", "layer", "columns", "edges", "ends", "old", "rest", "inside", "budget",
                  "target", "status", "why", "done", "alive", "missing", "same")
 
     def __init__(self, kind, parent, graph, layer, **data):
         self.kind, self.parent, self.graph, self.layer = kind, parent, graph, layer
         self.children, self.status, self.why, self.done, self.alive, self.missing, self.same = [], "", (), False, False, 0, None
+        self.holds = self.count = 0                       # what is still to be done below (order "valence"); choices numbered so far
         self.columns = self.edges = self.ends = self.old = self.rest = self.inside = self.budget = self.target = None
         for key, value in data.items():
             setattr(self, key, value)
@@ -92,11 +101,20 @@ class _Cached:
             k += 1
 
 
+class _Place:
+    """A partial graph with open edges in the order "valence": the choices of its next layer are listed up to the valence ``cap``."""
+    __slots__ = ("graph", "layer", "node", "data", "cap")
+
+    def __init__(self, graph, layer, node, data):
+        self.graph, self.layer, self.node, self.data, self.cap = graph, layer, node, data, 0
+
+
 class LayerSearch:
     """``phi[v, w]`` (v <= w) is a function k -> Phi_vw(k); ``opened`` the numbers of the open edges of the found vertices;
-    ``left`` the sum of the valences of the unknown vertices; ``last`` the largest k needed for the final test."""
+    ``left`` the sum of the valences of the unknown vertices; ``last`` the largest k needed for the final test; ``order``: "layers" or
+    "valence"; in the second case ``start`` is the first bound of the valences."""
 
-    def __init__(self, phi, opened, left, last, check=None):
+    def __init__(self, phi, opened, left, last, check=None, order="layers", start=2):
         self.phi, self.opened, self.left, self.last = phi, list(opened), left, last
         self.p = len(self.opened)
         self.pairs = [(v, w) for v in range(self.p) for w in range(v, self.p)]
@@ -107,9 +125,79 @@ class LayerSearch:
         self.root = Node("graph", None, Partial(ends=self.opened[:]), 0, ends=self.opened[:])
         self.found = None                                 # the node of the last graph found
         self.difference = None                            # (k, v, w, value) where the last final test failed
+        self.order, self.start, self.level, self.agenda = order, max(2, start), 0, {}
+        self.finished = 1                                 # order "valence": all the graphs with valences <= finished are found
 
     def run(self):
-        yield from self._layer(self.root.graph, 1, self.root)
+        if self.order == "valence":
+            yield from self._by_valence()
+        else:
+            yield from self._layer(self.root.graph, 1, self.root)
+
+    # -- the order of increasing valences ----------------------------------------
+    def _by_valence(self):
+        """``agenda[n]``: what has to be done when the valence n is allowed: a choice which is known already, or (None) to list new ones."""
+        self.level = self.start
+        yield from self._open(self.root.graph, 1, self.root)
+        self.finished = self.start
+        while self.agenda:
+            self.level = min(self.agenda)
+            self.finished = self.level - 1
+            for place, columns in self.agenda.pop(self.level):          # new entries belong to higher levels
+                if columns is None:
+                    yield from self._list(place)
+                else:
+                    yield from self._follow(place, columns)
+                    self._release(place.node)
+            self.finished = self.level
+        self.finished = self.left
+
+    def _open(self, g, j, node):
+        """A partial graph with open edges; its valences are not larger than the level."""
+        data = self._prepare(g, j, node)
+        if data is None:
+            self._release(node.parent)
+            return
+        node.holds = 1
+        yield from self._list(_Place(g, j, node, data))
+
+    def _list(self, place):
+        """Lists the choices of the next layer with larger valences than before; those which are not allowed yet are kept for later."""
+        ends, (budget, sources, _, rest, _) = place.graph.ends, place.data
+        before = place.cap
+        few = sum(ends) <= 3                              # there are few choices: all of them are listed at once
+        cap = budget if few or self.level > max(LISTED, self.start) else min(self.level, budget)
+        place.cap = cap
+        for columns in self._vertices(ends, sources, rest, budget, cap):
+            top = max(nu for _, nu, _ in columns)
+            if top <= before:
+                continue
+            if top <= self.level:
+                yield from self._follow(place, columns)
+            else:
+                place.node.holds += 1
+                self.agenda.setdefault(top, []).append((place, columns))
+        if cap < budget:
+            self.agenda.setdefault(cap + 1, []).append((place, None))
+        else:
+            self._release(place.node)
+
+    def _follow(self, place, columns):
+        for graph, leaf in self._leaves(place.graph, place.layer, place.node, columns, place.data):
+            if graph.front:
+                leaf.parent.holds += 1
+                yield from self._open(graph, place.layer + 1, leaf)
+            elif self._complete(graph, leaf):
+                yield graph
+
+    @staticmethod
+    def _release(node):
+        """One of the things to be done below a node is finished."""
+        while node is not None:
+            node.holds -= 1
+            if node.holds > 0:
+                return
+            node.done, node = True, node.parent
 
     def _node(self, kind, parent, graph, layer, **data):
         node = Node(kind, parent, graph, layer, **data)
@@ -155,13 +243,28 @@ class LayerSearch:
     # -- one layer -------------------------------------------------------------
     def _layer(self, g, j, node):
         """Adds the layer j to a graph whose layers < j are complete; yields complete graphs. ``node`` is its record."""
+        data = self._prepare(g, j, node)
+        if data is None:
+            return
+        budget, sources, _, rest, _ = data
+        for columns in self._vertices(g.ends, sources, rest, budget):
+            for graph, leaf in self._leaves(g, j, node, columns, data):
+                if graph.front:
+                    yield from self._layer(graph, j + 1, leaf)
+                elif self._complete(graph, leaf):
+                    yield graph
+        node.done = True
+
+    def _prepare(self, g, j, node):
+        """The numbers for the layer j: (budget, sources, old, rest, inside), or None if there is no such layer."""
         self.partial_graphs += 1
-        self.check(f"Step 4, layer {j}: {self.partial_graphs} partial graphs, {self.repeated} repetitions")
+        self.check(f"Step 4, layer {j}: {self.partial_graphs} partial graphs, {self.repeated} repetitions"
+                   + (f"; valences up to {self.level}" if self.order == "valence" else ""))
         budget = node.budget = self.left - sum(g.nu)
         if sum(g.ends) > budget:
             self.rejected += 1
             self._reject(node, "length", sum(g.ends), budget)
-            return
+            return None
         if j == 1:
             sources = [tuple(fmpq(int(v == w)) for w in range(self.p)) for v in range(self.p)]     # s_v(x) = m_vx
             old, rest = [], [self.phi[pair](0) for pair in self.pairs]
@@ -179,7 +282,7 @@ class LayerSearch:
         if any(e < 0 for e in rest):
             self.rejected += 1
             self._reject(node, "vertices")
-            return
+            return None
         inside = []                                       # Phi(2j-1) without the edges at the new layer
         for v, w in self.pairs:
             total = self.phi[v, w](2 * j - 1)
@@ -193,72 +296,83 @@ class LayerSearch:
         if any(e < 0 for e in inside):
             self.rejected += 1
             self._reject(node, "edges")
-            return
-        choice = 0
-        for columns in self._vertices(g.ends, sources, rest, budget):
-            new = g.copy()
-            n = len(g.nu)
-            new.psi = list(old)
-            target = list(inside)
-            for c, (column, nu, s) in enumerate(columns):
-                y = n + c
-                new.nu.append(nu)
-                new.near.append({})
-                new.layer.append(j)
-                new.psi.append(tuple(e / nu for e in s))
-                new.roots.append(tuple(column) if j == 1 else (0,) * self.p)
-                if j == 1:
-                    continue
-                back = [ZERO] * self.p                    # sum over the edges to the previous layer of psi^(j-1)
-                for x, m in zip(g.front, column):
-                    if m:
-                        new.near[x][y] = new.near[y][x] = m
-                        for v in range(self.p):
-                            back[v] += m * old[x][v]
-                for q, (v, w) in enumerate(self.pairs):
-                    target[q] -= back[v] * new.psi[y][w] + new.psi[y][v] * back[w]
-            free = [nu - sum(column) for column, nu, _ in columns]
-            chosen = self._node("vertices", node, new, j, columns=columns, ends=free, target=target)
-            if any(e < 0 for e in target):
-                self.rejected += 1
-                self._reject(chosen, "edges")
-                continue
-            if self._repeated(new, n, free, (j, 0), chosen):
-                chosen.status, chosen.done = "repeated", True
-                continue
-            for edges, ends in self._edges(new, n, free, target):
-                graph = new.copy()
-                for a, b, m in edges:
-                    x, y = n + a, n + b
-                    if a == b:
-                        graph.near[x][x] = 2 * m
-                    else:
-                        graph.near[x][y] = graph.near[y][x] = m
-                leaf = self._node("graph", chosen, graph, j, edges=edges, ends=ends)
-                if edges and self._repeated(graph, n, ends, (j, 1), leaf):
-                    leaf.status, leaf.done = "repeated", True
-                    continue
-                choice += 1
-                graph.front = [n + a for a, r in enumerate(ends) if r]
-                graph.ends = [r for r in ends if r]
-                graph.history = g.history + (choice,)
-                if graph.front:
-                    yield from self._layer(graph, j + 1, leaf)
-                elif sum(graph.nu) != self.left:
-                    self.rejected += 1
-                    self._reject(leaf, "sum", sum(graph.nu))
-                elif self._final(graph):
-                    leaf.status, leaf.done, self.found = "found", True, leaf
-                    self._keep(leaf)
-                    yield graph
-                else:
-                    self.rejected += 1
-                    self._reject(leaf, "pulse", *self.difference)
-            chosen.done = True
-        node.done = True
+            return None
+        return budget, sources, old, rest, inside
 
-    def _vertices(self, ends, sources, rest, budget):
-        """All the sets of new vertices (edges to the ends, valence, s) with sum s_v s_w / nu = rest.
+    def _leaves(self, g, j, node, columns, data):
+        """All the ways to add the vertices ``columns`` with edges between them: (partial graph, its record)."""
+        _, _, old, _, inside = data
+        new = g.copy()
+        n = len(g.nu)
+        new.psi = list(old)
+        target = list(inside)
+        for c, (column, nu, s) in enumerate(columns):
+            y = n + c
+            new.nu.append(nu)
+            new.near.append({})
+            new.layer.append(j)
+            new.psi.append(tuple(e / nu for e in s))
+            new.roots.append(tuple(column) if j == 1 else (0,) * self.p)
+            if j == 1:
+                continue
+            back = [ZERO] * self.p                        # sum over the edges to the previous layer of psi^(j-1)
+            for x, m in zip(g.front, column):
+                if m:
+                    new.near[x][y] = new.near[y][x] = m
+                    for v in range(self.p):
+                        back[v] += m * old[x][v]
+            for q, (v, w) in enumerate(self.pairs):
+                target[q] -= back[v] * new.psi[y][w] + new.psi[y][v] * back[w]
+        free = [nu - sum(column) for column, nu, _ in columns]
+        chosen = self._node("vertices", node, new, j, columns=columns, ends=free, target=target)
+        if any(e < 0 for e in target):
+            self.rejected += 1
+            self._reject(chosen, "edges")
+            return
+        if self._repeated(new, n, free, (j, 0), chosen):
+            chosen.status, chosen.done = "repeated", True
+            return
+        ordered = self.order == "valence"
+        if ordered:
+            node.holds += 1
+            chosen.holds = 1
+        for edges, ends in self._edges(new, n, free, target):
+            graph = new.copy()
+            for a, b, m in edges:
+                x, y = n + a, n + b
+                if a == b:
+                    graph.near[x][x] = 2 * m
+                else:
+                    graph.near[x][y] = graph.near[y][x] = m
+            leaf = self._node("graph", chosen, graph, j, edges=edges, ends=ends)
+            if edges and self._repeated(graph, n, ends, (j, 1), leaf):
+                leaf.status, leaf.done = "repeated", True
+                continue
+            node.count += 1
+            graph.front = [n + a for a, r in enumerate(ends) if r]
+            graph.ends = [r for r in ends if r]
+            graph.history = g.history + (node.count,)
+            yield graph, leaf
+        if ordered:
+            self._release(chosen)
+        else:
+            chosen.done = True
+
+    def _complete(self, graph, leaf):
+        """Is a partial graph without open edges a graph with the given numbers?"""
+        if sum(graph.nu) != self.left:
+            self._reject(leaf, "sum", sum(graph.nu))
+        elif self._final(graph):
+            leaf.status, leaf.done, self.found = "found", True, leaf
+            self._keep(leaf)
+            return True
+        else:
+            self._reject(leaf, "pulse", *self.difference)
+        self.rejected += 1
+        return False
+
+    def _vertices(self, ends, sources, rest, budget, cap=None):
+        """All the sets of new vertices (edges to the ends, valence, s) with sum s_v s_w / nu = rest and with valences <= ``cap``.
 
         The ends fall into blocks which cannot share a new vertex: rest_vw = 0 if the waves from v and w do not meet in
         this layer. Every block is solved once; the results are combined.
@@ -282,7 +396,8 @@ class LayerSearch:
             others = sum(ends[i] for i in range(size) if i not in inside)
             left = [ends[i] if i in inside else 0 for i in range(size)]
             part = [r if block[v] == name else ZERO for r, (v, w) in zip(rest, self.pairs)]
-            parts.append(_Cached(self._block(left, sources, part, budget - others)))
+            parts.append(_Cached(self._block(left, sources, part, budget - others) if cap is None else
+                                 self._bounded_block(left, sources, part, budget - others, cap)))
 
         def combine(k, budget):
             if k == len(parts):
@@ -360,6 +475,129 @@ class LayerSearch:
                                       chosen + [(column, nu, s)], budget - nu)
 
         yield from extend(left, rest, [], budget)
+
+    def _bounded_block(self, left, sources, rest, budget, cap):
+        """The same as ``_block`` with valences <= ``cap``, in integers.
+
+        Let the numbers s_v be multiples of g_v, and let L be the least common multiple of 1, ..., cap. Then sum s_v s_w / nu = rest_vw
+        becomes sum (s_v / g_v)(s_w / g_w)(L / nu) = L rest_vw / (g_v g_w), an equation in integers. In particular the right-hand side has to be
+        an integer, which excludes many layers at once. The states without a solution are remembered.
+        """
+        size, cap, count = len(left), min(cap, budget), sum(left)
+        units = [_common([row[v] for row, n in zip(sources, left) if n]) for v in range(self.p)]
+        multiple = lcm(*range(1, cap + 1)) if cap > 1 else 1
+        goal, pairs = [], []
+        for (v, w), e in zip(self.pairs, rest):
+            if not (units[v] and units[w]):
+                if e:
+                    return
+                continue
+            value = e * multiple / (units[v] * units[w])
+            if value.q != 1:
+                return
+            goal.append(int(value.p))
+            pairs.append((v, w))
+        used = [v for v in range(self.p) if units[v]]
+        place = {v: k for k, v in enumerate(used)}
+        pairs = [(place[v], place[w]) for v, w in pairs]
+        steps = [[int((row[v] / units[v]).p) if n else 0 for v in used] for row, n in zip(sources, left)]
+        squares = [[a * a for a in row] for row in steps]
+        diagonal = [(q, v) for q, (v, w) in enumerate(pairs) if v == w]
+        span, width = range(size), range(len(used))
+        radix = [1]                                        # a number for every list of the ends which are left
+        for n in left:
+            radix.append(radix[-1] * (n + 1))
+        parts = [0] + [multiple // nu for nu in range(1, cap + 1)]
+        failed = {}
+
+        def largest(ends, v):
+            """An upper bound of sum s_v^2 / nu, nu >= 2 and nu >= the number of the ends at the vertex (times 2)."""
+            total = once = number = 0
+            for i in span:
+                n, a = ends[i], steps[i][v]
+                if n and a:
+                    number += n
+                    total += n * squares[i][v]
+                    once += n * a
+            return once * once if number <= 2 else 2 * total
+
+        def columns(i, first, ends, column, s, bounds):
+            """Numbers of the ends joined to one new vertex, at least one of them from the end number ``first``, and s."""
+            if i == size:
+                yield tuple(column), s
+                return
+            if i != first:
+                yield from columns(i + 1, first, ends, column + [0], s, bounds)
+            row = steps[i]
+            for m in range(1, ends[i] + 1):
+                s = [a + b for a, b in zip(s, row)]
+                for (v, w), bound in zip(pairs, bounds):
+                    if s[v] * s[w] > bound:
+                        return
+                yield from columns(i + 1, first, ends, column + [m], s, bounds)
+
+        def extend(ends, code, count, goal, chosen, budget):
+            """Yields the choices; returns whether there was one."""
+            self._tick()
+            if not count:
+                if any(goal):
+                    return False
+                yield chosen
+                return True
+            if count > budget:
+                return False
+            first = next(i for i in span if ends[i])
+            before = chosen[-1] if chosen and chosen[-1][3] == first else None      # the order of the vertices does not matter
+            key = (code, tuple(goal), before and before[:2])
+            if failed.get(key, -1) >= budget:
+                return False
+            good, most = False, min(budget, count * cap)
+            for q, v in diagonal:                          # (sum s)^2 / sum nu <= sum s^2 / nu <= largest, sum s^2 / nu >= sum s^2 / cap
+                once = total = number = 0
+                for i in span:
+                    n = ends[i]
+                    if n:
+                        a = steps[i][v]
+                        if a:
+                            number += n
+                            once += n * a
+                            total += n * squares[i][v]
+                e = goal[q]
+                if (once * once * multiple > e * most or total * multiple > e * cap
+                        or 2 * e > (once * once if number <= 2 else 2 * total) * multiple):
+                    break
+            else:
+                scale = min(budget, cap)
+                for column, s in columns(first, first, ends, [0] * first, [0] * len(width), [e * scale // multiple for e in goal]):
+                    here = sum(column)
+                    products = [s[v] * s[w] for v, w in pairs]
+                    others, number = [a - b for a, b in zip(ends, column)], count - here
+                    low, high = max(2, here), min(cap, budget - number)
+                    for e, a in zip(goal, products):
+                        if a:
+                            low = max(low, -(-a * multiple // e))
+                    if number:
+                        for q, v in diagonal:              # the other ends must be able to give what is left
+                            need = 2 * goal[q] - largest(others, v) * multiple
+                            if need > 0:
+                                high = min(high, 2 * products[q] * multiple // need)
+                    rest_code = code - sum(m * r for m, r in zip(column, radix) if m)
+                    for nu in range(low, high + 1):
+                        if before is not None and (column, nu) > before[:2]:
+                            break
+                        part = parts[nu]
+                        after = [e - a * part for e, a in zip(goal, products)]
+                        if not number and any(after):
+                            continue
+                        found = yield from extend(others, rest_code, number, after, chosen + [(column, nu, s, first)], budget - nu)
+                        good = good or found
+            if not good and len(failed) < 300_000:
+                failed[key] = budget
+            return good
+
+        whole = {v: units[v] for v in used}
+        for chosen in extend(left, sum(n * r for n, r in zip(left, radix)), count, goal, [], budget):
+            yield [(column, nu, [s[place[v]] * whole[v] if v in place else ZERO for v in range(self.p)]) for column, nu, s, _ in chosen]
 
     def _columns(self, left, first, sources, rest, budget):
         """Numbers of the ends joined to one new vertex, at least one of them from the end number ``first``, and s.
@@ -462,6 +700,17 @@ class LayerSearch:
             return True
         bucket.append((record, node))
         return False
+
+
+def _common(numbers):
+    """The largest rational number of which all the given ones are multiples (0 if all of them are 0)."""
+    top, bottom = 0, 1
+    for e in numbers:
+        p, q = int(e.p), int(e.q)
+        top, bottom = gcd(top * q, p * bottom), bottom * q
+        shorter = gcd(top, bottom) or 1
+        top, bottom = top // shorter, bottom // shorter
+    return fmpq(top, bottom)
 
 
 def _isomorphic(first, second):

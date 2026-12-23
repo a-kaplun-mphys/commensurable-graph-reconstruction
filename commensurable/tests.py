@@ -241,6 +241,43 @@ def test_peeling():
     raise AssertionError("a wrong response was accepted")
 
 
+def test_orders():
+    """Both orders of Step 4 give the same graphs and the same number of partial graphs. In the second one the bound of the valences
+    increases, from any number at which it begins."""
+    data = [(name, load_edges(edges)) for name, edges in EXAMPLES.items()]
+    for seed in range(5):
+        data += [((n, seed), load_edges(random_graph(*n, seed))) for n in ((5, 2, 4, 3), (4, 1, 5, 2), (6, 3, 5, 2), (3, 1, 6, 3))]
+    entries = stopped = 0
+    for k, (name, edges) in enumerate(data):
+        first, second, start = from_graph(edges), from_graph(edges), (2, 3, 4, 6, 9, 12, 500)[k % 7]
+        second.order, second.start = "valence", start
+        reconstruct(first, wanted=None)
+        reconstruct(second, wanted=None)
+        assert first.complete and second.complete and len(first.solutions) == len(second.solutions), name
+        assert all(any(graphs.isometry(a.found.edges, b.found.edges) for b in second.solutions) for a in first.solutions), name
+        assert first.stats.partial == second.stats.partial, name
+        largest = [max(start, *s.found.state.hidden.nu) for s in second.solutions if s.found.state.hidden is not None]
+        assert largest == sorted(largest), (name, largest)
+        entries += check_details(second)
+        search = second.record.search
+        if search is not None:
+            assert search.root.done and _all_done(search.root), name
+            third = from_graph(edges)                                                     # stopped at the first graph
+            third.order, third.start = "valence", start
+            reconstruct(third)
+            known = third.record.search
+            assert known is None or known.finished == 1 or known.finished >= start, name
+            if known is not None and not third.complete:
+                few = [n for n in largest if n <= known.finished]
+                assert len(few) <= sum(s.found.state.hidden is not None for s in third.solutions), name
+                stopped += 1
+    return f"{len(data)} graphs, {stopped} searches stopped, {entries} entries"
+
+
+def _all_done(node):
+    return node.done and all(_all_done(child) for child in node.children)
+
+
 def _distances(run, x):
     """The distances of a vertex found by leaf peeling to the boundary, in the graph found."""
     found = run.solutions[0].found
@@ -302,7 +339,7 @@ def test_enumeration(boundary, interior):
 def main():
     full = "--full" in sys.argv[1:]
     tests = [(test_lengths, ()), (test_types, ()), (test_random_generator, ()), (test_random_simple, ()), (test_examples, ()), (test_response_only, ()), (test_random_accessible, ()),
-             (test_hidden, ()), (test_completeness, ()), (test_details, ()), (test_peeling, ())]
+             (test_hidden, ()), (test_completeness, ()), (test_details, ()), (test_peeling, ()), (test_orders, ())]
     tests += [(test_enumeration, key) for key in TABLE if full or key == (1, 2)]
     for test, arguments in tests:
         started = time.time()
