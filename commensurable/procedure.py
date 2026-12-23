@@ -508,6 +508,19 @@ def load_edges(data):
     return [(str(e["a"]), str(e["b"]), graphs.parse_length(e["length"])) for e in data["edges"]]
 
 
+def load_types(data):
+    """{name: type} of the vertices listed in a graph file; the list is optional."""
+    types = {}
+    for item in data.get("vertices", ()):
+        name, kind = str(item["name"]), item.get("type")
+        if kind not in (None, graphs.BOUNDARY, graphs.INTERIOR):
+            raise graphs.GraphError(f"Unknown type of the vertex {name}: {kind}. It must be 'boundary' or 'interior'.")
+        if name in types:
+            raise graphs.GraphError(f"The vertex {name} is listed twice.")
+        types[name] = kind
+    return {name: kind for name, kind in types.items() if kind is not None}
+
+
 def main(arguments=None):
     import argparse
     from .examples import EXAMPLES
@@ -525,7 +538,15 @@ def main(arguments=None):
     elif options.file:
         with open(options.file, encoding="utf-8") as handle:
             data = json.load(handle)
-        run = from_response(data) if "response" in data else from_graph(load_edges(data))
+        try:
+            if "response" in data:
+                run = from_response(data)
+            else:
+                edges = load_edges(data)
+                graphs.check(edges, load_types(data))
+                run = from_graph(edges)
+        except graphs.GraphError as error:
+            parser.error(str(error))
     else:
         parser.error("give a file or --example")
     run.method = options.method

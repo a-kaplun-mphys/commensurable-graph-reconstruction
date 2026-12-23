@@ -3,6 +3,17 @@
 The version is stored in `commensurable/version.py`. Up to the version 2.0.0 the program was a part of the project
 [graph_propagation](https://github.com/a-kaplun-mphys/graph_propagation).
 
+## [2.6.0] – 2026-12-23
+
+### Added
+- **Vertices with a type**: "+ Boundary" and "+ Interior" add a vertex with the next free name (g1, g2, … and v1, v2, …, as in Metric Graph Propagation) or
+  with a chosen one. A list shows all the vertices with their types; a type can be changed there. The reconstruction does not start, and an error
+  explains why, if a boundary vertex has not exactly one edge or an interior one has less than two. Such vertices are marked in the list and in the picture: red if there are too many edges, brown if some are missing.
+- The types are saved in graph files and checked when a file is used, also on the command line.
+
+### Fixed
+- An unfinished graph which consists of separate parts is drawn correctly.
+
 ## [2.5.0] – 2026-12-23
 
 ### Added

@@ -76,9 +76,11 @@ similar speed: peeling is faster if there are few boundary vertices and slower i
 
 ## The window
 
-* **Setup**: examples, random graphs of any size (loops and multiple edges can be allowed or forbidden), the list of
-  edges (two vertex names and a length; loops and parallel edges are allowed; vertices of valence one are the
-  boundary). Lengths: `2`, `0.7`, `5/3`, `3*sqrt(2)`; their ratios must be rational.
+* **Setup**: examples, random graphs of any size (loops and multiple edges can be allowed or forbidden), vertices with
+  a type (*+ Boundary*, *+ Interior*, named g1, g2, … and v1, v2, …) and edges (two vertex names and a length; loops and
+  parallel edges are allowed). Vertices of valence one are the boundary; if the chosen type of a vertex does not
+  agree with its valence, it is marked and the reconstruction does not start. Lengths: `2`, `0.7`, `5/3`, `3*sqrt(2)`;
+  their ratios must be rational.
   **Method**: the vertex space or leaf peeling. **Reconstruct** (F5) finds one graph, **Find all graphs** all of
   them; **Stop** (Esc); time limit.
 * **Given graph**: the picture; vertices can be dragged. Hidden vertices are orange.
@@ -135,6 +137,9 @@ A graph file (the format of *Metric Graph Propagation*, the program for arbitrar
 ```json
 {"edges": [{"a": "g1", "b": "x1", "length": "1"}, {"a": "x1", "b": "x1", "length": "4"}]}
 ```
+
+The list `"vertices": [{"name": "g1", "type": "boundary"}, {"name": "x1", "type": "interior"}]` is optional. If it is given, the types are
+compared with the valences.
 
 A response file contains the step, the names of the boundary vertices and one matrix of pulses (receiver, source) for
 every time h, 2h, … up to 2|Ω| + h at least (**File → Save response** writes one):

@@ -14,7 +14,7 @@ from . import graphs, version
 from .details import details_of, details_text
 from .drawing import curves, label_point, layers_layout, layout, part
 from .examples import EXAMPLES, impossible, random_graph
-from .procedure import (METHODS, RELATION, SHORT_RELATION, edges_text, from_graph, from_response, load_edges, names_text, number_text, reconstruct, report,
+from .procedure import (METHODS, RELATION, SHORT_RELATION, edges_text, from_graph, from_response, load_edges, load_types, names_text, number_text, reconstruct, report,
                         report_short, found_as, response_to_dict, method_text, step_name, search_text, theorem_text)
 from .solver import Cancelled, Control
 
@@ -22,6 +22,7 @@ INK, MUTED, LINE, FAINT = "#111827", "#667085", "#98a2b3", "#e4e7ec"
 FOUND, NEW, OPEN, BOUNDARY = "#0f766e", "#d97706", "#98a2b3", "#475467"
 GOOD, BAD = "#047857", "#b91c1c"
 CHOSEN = "#1d4ed8"
+UNFINISHED = "#b45309"                 # a vertex which needs more edges
 REST, LIMIT = "#3b82f6", "#dc2626"      # leaf peeling: what is found after it, and the bars where it stops
 CELL = (300, 236)                      # the smallest size of a picture in the tab "All graphs"
 PART_TITLES = {"Used": "WHAT IS USED", "Computed": "WHAT IS COMPUTED", "Found": "WHAT IS FOUND", "Checked": "WHAT IS CHECKED"}
@@ -50,12 +51,17 @@ FLOW_TIPS = {
          "go j steps into it and back, so they test the layer j at once."}
 
 GUIDE = """1. The graph
-   - Choose an example, a random graph, or type the edges: two vertex names and a length, then 'Add edge'.
-     New names create new vertices. Loops (the same name twice) and parallel edges are allowed.
-   - The boundary vertices are the vertices of valence one: the waves are sent and received there.
+   - Choose an example, a random graph, or build the graph. '+ Boundary' and '+ Interior' add a vertex of this type, with
+     the next free name (g1, g2, ... and v1, v2, ...) or with the name typed before. Then join them: choose or type two names
+     and a length, then 'Add edge'. Loops (the same name twice) and parallel edges are allowed. New names typed for an edge
+     create vertices, too; their type follows from the valence.
+   - The boundary vertices are the vertices of valence one: the waves are sent and received there. If a vertex was added
+     as a boundary vertex and has not exactly one edge, or as an interior vertex and has less than two, it is marked, and the
+     reconstruction does not start: add or delete edges, or change the type below the list of the vertices.
    - The lengths must be commensurable: 2, 0.7, 5/3, or 3*sqrt(2) and sqrt(2). The step h is found automatically.
      For lengths with irrational ratios use the program Metric Graph Propagation.
-   - Clicking two vertices in the picture puts their names in the fields; vertices can be dragged.
+   - Clicking two vertices in the picture (or a double click in the list) puts their names in the fields; vertices can be
+     dragged.
 
 2. Reconstruct (F5)
    The program computes the boundary response of the graph and then uses only this response. The graph is
@@ -165,6 +171,10 @@ class ReconstructionGUI:
         root.geometry(f"{min(1420, root.winfo_screenwidth() - 40)}x{min(860, root.winfo_screenheight() - 110)}")
         root.minsize(1060, 640)
         self.edges = []                    # given graph: [a, b, exact length, text]
+        self.types = {}                    # vertices whose type was chosen; the type of the others follows from the valence
+        self.kinds, self._listed = {}, []  # the types of all the vertices; the vertices in the order of the list
+        self.count, self.wrong, self.unfinished = {}, set(), set()     # valences; vertices with too many or too few edges for their type
+        self._loose = set()                # vertices without edges which were not placed by hand
         self.positions = {}
         self.run = None
         self.given_response = None         # Run made from a response file
@@ -230,7 +240,7 @@ class ReconstructionGUI:
         left, right = ttk.Frame(paned, padding=6), ttk.Frame(paned)
         paned.add(left, weight=0)
         paned.add(right, weight=1)
-        self.left_tabs = ttk.Notebook(left, width=360)
+        self.left_tabs = ttk.Notebook(left, width=392)
         self.left_tabs.pack(fill=tk.BOTH, expand=True)
         setup, text_tab = ttk.Frame(self.left_tabs, padding=6), ttk.Frame(self.left_tabs, padding=6)
         self.left_tabs.add(setup, text="Setup")
@@ -275,7 +285,7 @@ class ReconstructionGUI:
 
     @staticmethod
     def _hint(parent, text):
-        label = ttk.Label(parent, text=text, foreground=MUTED, wraplength=322, justify="left")
+        label = ttk.Label(parent, text=text, foreground=MUTED, wraplength=354, justify="left")
         label.pack(anchor="w", pady=(0, 4))
         return label
 
@@ -298,41 +308,76 @@ class ReconstructionGUI:
 
         box = ttk.LabelFrame(tab, text=" ① The graph ", padding=6)
         box.pack(fill=tk.BOTH, expand=True)
-        self._hint(box, "Type the names of two vertices and a length. New names create vertices; the same name twice makes a "
-                        "loop. Vertices of valence one are the boundary.")
+        self._hint(box, "Add vertices, then join them: two names and a length (the same name twice makes a loop).")
         row = ttk.Frame(box)
-        row.pack(fill=tk.X)
-        self.a_var, self.b_var, self.length_var = tk.StringVar(), tk.StringVar(), tk.StringVar(value="1")
-        for text, variable, width in (("from", self.a_var, 6), ("to", self.b_var, 6), ("length", self.length_var, 8)):
-            ttk.Label(row, text=text).pack(side=tk.LEFT)
-            entry = ttk.Entry(row, textvariable=variable, width=width)
-            entry.pack(side=tk.LEFT, padx=(3, 6))
-            entry.bind("<Return>", lambda _e: self.add_edge())
-        row = ttk.Frame(box)
-        row.pack(fill=tk.X, pady=4)
-        for text, command, tip in (("Add edge", self.add_edge, "Enter"),
-                                   ("Set length", self.set_length, "Give the selected edges this length."),
-                                   ("Delete", self.delete_edges, "Delete the selected edges.")):
-            b = ttk.Button(row, text=text, command=command)
+        row.pack(fill=tk.X, pady=(0, 4))
+        ttk.Label(row, text="name").pack(side=tk.LEFT)
+        self.name_var = tk.StringVar()
+        entry = ttk.Entry(row, textvariable=self.name_var, width=6)
+        entry.pack(side=tk.LEFT, padx=(3, 6))
+        Tooltip(entry, "The name of the new vertex. Leave it empty for the next free one: g1, g2, … on the boundary, v1, v2, … inside.")
+        for text, kind, tip in (("+ Boundary", graphs.BOUNDARY, "A new boundary vertex: in the end it must have exactly one edge."),
+                                ("+ Interior", graphs.INTERIOR, "A new interior vertex: in the end it must have at least two edges (a loop counts "
+                                                                "twice).")):
+            b = ttk.Button(row, text=text, command=lambda k=kind: self.add_vertex(k))
             b.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 3))
             Tooltip(b, tip)
-        frame = ttk.Frame(box)
-        frame.pack(fill=tk.BOTH, expand=True)
-        self.edge_list = tk.Listbox(frame, height=5, selectmode=tk.EXTENDED, exportselection=False, activestyle="none")
-        scroll = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=self.edge_list.yview)
-        self.edge_list.configure(yscrollcommand=scroll.set)
-        self.edge_list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        row = ttk.Frame(box)
+        row.pack(fill=tk.X, pady=(0, 6))
+        self.a_var, self.b_var, self.length_var = tk.StringVar(), tk.StringVar(), tk.StringVar(value="1")
+        self.end_boxes = []
+        for text, variable in (("from", self.a_var), ("to", self.b_var)):
+            ttk.Label(row, text=text).pack(side=tk.LEFT)
+            entry = ttk.Combobox(row, textvariable=variable, width=5)
+            entry.pack(side=tk.LEFT, padx=(2, 4))
+            entry.bind("<Return>", lambda _e: self.add_edge())
+            Tooltip(entry, "Choose a vertex or type its name. A new name creates a vertex whose type follows from the valence.")
+            self.end_boxes.append(entry)
+        ttk.Label(row, text="length").pack(side=tk.LEFT)
+        entry = ttk.Entry(row, textvariable=self.length_var, width=5)
+        entry.pack(side=tk.LEFT, padx=(2, 4))
+        entry.bind("<Return>", lambda _e: self.add_edge())
+        b = ttk.Button(row, text="Add edge", command=self.add_edge, width=8)
+        b.pack(side=tk.LEFT, expand=True, fill=tk.X)
+        Tooltip(b, "Enter")
+        lists = ttk.Frame(box)
+        lists.pack(fill=tk.BOTH, expand=True)
+        for column in (0, 1):
+            lists.columnconfigure(column, weight=1, uniform="lists")
+        lists.rowconfigure(1, weight=1)
+        self.vertex_list, self.edge_list = (self._list(lists, column, title) for column, title in enumerate(("Vertices", "Edges")))
+        self.vertex_list.bind("<<ListboxSelect>>", lambda _e: self.draw_given())
+        self.vertex_list.bind("<Delete>", lambda _e: self.delete_vertices())
+        self.vertex_list.bind("<Double-Button-1>", lambda _e: self._pick_listed())
         self.edge_list.bind("<<ListboxSelect>>", lambda _e: self._edge_selected())
         self.edge_list.bind("<Delete>", lambda _e: self.delete_edges())
-        self.info = ttk.Label(box, text="", wraplength=322, justify="left")
+        row = ttk.Frame(lists)
+        row.grid(row=2, column=0, sticky="ew", padx=(0, 3), pady=(3, 0))
+        button = ttk.Menubutton(row, text="Type ▾", width=7)
+        menu = tk.Menu(button, tearoff=0)
+        for text, kind in (("boundary", graphs.BOUNDARY), ("interior", graphs.INTERIOR), ("by the valence", None)):
+            menu.add_command(label=text, command=lambda k=kind: self.set_type(k))
+        button.configure(menu=menu)
+        button.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 3))
+        Tooltip(button, "Give the selected vertices this type. 'By the valence': the type is not fixed.")
+        b = ttk.Button(row, text="Delete", command=self.delete_vertices, width=7)
+        b.pack(side=tk.LEFT, expand=True, fill=tk.X)
+        Tooltip(b, "Delete the selected vertices and their edges.")
+        row = ttk.Frame(lists)
+        row.grid(row=2, column=1, sticky="ew", padx=(3, 0), pady=(3, 0))
+        for text, command, tip in (("Set length", self.set_length, "Give the selected edges the length typed above."),
+                                   ("Delete", self.delete_edges, "Delete the selected edges.")):
+            b = ttk.Button(row, text=text, command=command, width=9 if text == "Set length" else 7)
+            b.pack(side=tk.LEFT, expand=True, fill=tk.X, padx=(0, 3 if text == "Set length" else 0))
+            Tooltip(b, tip)
+        self.info = ttk.Label(box, text="", wraplength=354, justify="left")
         self.info.pack(anchor="w", pady=(6, 0))
 
         box = ttk.LabelFrame(tab, text=" ② Reconstruct from the response ", padding=6)
         box.pack(fill=tk.X, pady=6)
-        self._hint(box, "The response of the graph is computed; after that only the response is used.")
         self.run_button = ttk.Button(box, text="▶  Reconstruct   (F5)", command=self.start)
         self.run_button.pack(fill=tk.X, ipady=4)
+        Tooltip(self.run_button, "The response of the graph is computed; after that only the response is used.")
         row = ttk.Frame(box)
         row.pack(fill=tk.X, pady=(4, 0))
         self.more_button = ttk.Button(row, text="Find all graphs", command=self.more)
@@ -355,12 +400,26 @@ class ReconstructionGUI:
         limit = ttk.Combobox(row, textvariable=self.time_limit, values=list(TIME_LIMITS), width=8, state="readonly")
         limit.pack(side=tk.LEFT, padx=4)
         Tooltip(limit, "The search can also be stopped at any time. The program says whether it was complete.")
-        detailed = ttk.Checkbutton(box, text="Show every detail of the steps", variable=self.detailed, command=self._fill_explanation)
-        detailed.pack(anchor="w", pady=(6, 0))
+        detailed = ttk.Checkbutton(row, text="every detail of the steps", variable=self.detailed, command=self._fill_explanation)
+        detailed.pack(side=tk.LEFT, padx=(8, 0))
         Tooltip(detailed, "In the tab Procedure: what is used, computed, found and checked in every step, with all the numbers. "
                           "The tab Details always contains the whole record, with the choices which were rejected.")
-        self.progress = ttk.Label(box, text="", foreground="#1d4ed8", wraplength=322, justify="left")
+        self.progress = ttk.Label(box, text="", foreground="#1d4ed8", wraplength=354, justify="left")
         self.progress.pack(anchor="w", pady=(4, 0))
+
+    @staticmethod
+    def _list(parent, column, title):
+        """A list with a title and a scroll bar in a column of ``parent``."""
+        padding = (0, 3) if column == 0 else (3, 0)
+        ttk.Label(parent, text=title, foreground=MUTED, font=SMALL).grid(row=0, column=column, sticky="w", padx=padding)
+        frame = ttk.Frame(parent)
+        frame.grid(row=1, column=column, sticky="nsew", padx=padding)
+        box = tk.Listbox(frame, height=4, width=10, selectmode=tk.EXTENDED, exportselection=False, activestyle="none")
+        scroll = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=box.yview)
+        box.configure(yscrollcommand=scroll.set)
+        box.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        return box
 
     def _build_report(self, tab):
         frame = ttk.Frame(tab)
@@ -907,16 +966,20 @@ class ReconstructionGUI:
     def _set_graph(self, data, note=""):
         try:
             edges = [(a, b, value) for a, b, value in load_edges(data)]
+            types = load_types(data)
         except (KeyError, ValueError, TypeError) as error:
             messagebox.showerror("Graph", str(error))
             return
         self.edges = [[a, b, value, str(e["length"])] for (a, b, value), e in zip(edges, data["edges"])]
+        self.types = types
         self.positions = {}
         self.given_response = None
         self._changed(note)
 
     def _integer_edges(self):
         """Edges with integer lengths for the pictures; equal lengths if they are not commensurable."""
+        if not self.edges:
+            return []
         try:
             _, numbers = graphs.common_step([e[2] for e in self.edges])
         except graphs.GraphError:
@@ -929,6 +992,7 @@ class ReconstructionGUI:
         self.run, self.solution, self.step, self.found_positions, self._reduced = None, 0, 0, {}, {}
         self._picked = []
         self._stop_playing()
+        self._fill_vertices()
         chosen = self.edge_list.curselection()
         self.edge_list.delete(0, tk.END)
         for a, b, _, text in self.edges:
@@ -936,11 +1000,7 @@ class ReconstructionGUI:
         for i in chosen:
             if i < len(self.edges):
                 self.edge_list.selection_set(i)
-        if self.edges:
-            known = {v: p for v, p in self.positions.items()}
-            names = {v for e in self.edges for v in e[:2]}
-            if not names <= set(known):
-                self.positions = layout(self._integer_edges(), previous=known if len(known) > 1 else None)
+        self._place()
         self._update_info()
         self.progress.configure(text=note)
         self._set_report("Press Reconstruct (F5): the data, the steps and the checks appear here.")
@@ -948,14 +1008,117 @@ class ReconstructionGUI:
         self._refresh()
         self.tabs.select(self.graph_tab)
 
+    def _classify(self):
+        """All the vertices (the boundary first) and their types: the type chosen or, if there is none, that given by the valence."""
+        edges = [tuple(e[:3]) for e in self.edges]
+        self.count = graphs.valences(edges)
+        self.kinds = {v: graphs.BOUNDARY if n == 1 else graphs.INTERIOR for v, n in self.count.items()}
+        self.kinds.update(self.types)
+        errors = graphs.type_errors(edges, self.types)
+        self.wrong = {v for v in errors if self.types[v] == graphs.BOUNDARY and self.count.get(v, 0) > 1}
+        self.unfinished = set(errors) - self.wrong              # more edges are needed
+        self._listed = sorted(self.kinds, key=lambda v: (self.kinds[v] != graphs.BOUNDARY, graphs._natural(v)))
+
+    def _place(self):
+        """Positions of all the vertices; those without edges are put beside the graph until they are moved or joined."""
+        names, linked = self._listed, {v for e in self.edges for v in e[:2]}
+        known = {v: p for v, p in self.positions.items() if v in self.kinds and not (v in self._loose and v in linked)}
+        if not linked <= set(known):
+            start = {v: p for v, p in known.items() if v in linked}
+            known.update(layout(self._integer_edges(), previous=start if len(start) > 1 else None))
+        self._loose = {v for v in names if v not in linked and (v not in known or v in self._loose)}
+        fixed = [p for v, p in known.items() if v not in self._loose]
+        right, top = max((p[0] for p in fixed), default=0.0), min((p[1] for p in fixed), default=0.0)
+        rows = max(4, math.ceil(math.sqrt(len(self._loose))))
+        for k, v in enumerate(v for v in names if v in self._loose):
+            known[v] = (right + (0.9 if fixed else 0) + 0.8 * (k // rows), top + 0.6 * (k % rows))
+        self.positions = known
+
+    def _fill_vertices(self):
+        """The list of the vertices with their types; grey: the type follows from the valence."""
+        chosen = {self._listed[i] for i in self.vertex_list.curselection()}
+        self._classify()
+        self.vertex_list.delete(0, tk.END)
+        for i, v in enumerate(self._listed):
+            text, n = f"{v}  {self.kinds[v]}", self.count.get(v, 0)
+            if v in self.wrong or v in self.unfinished:
+                text += f", {n or 'no'} edge{'s' if n != 1 else ''}" + ("!" if v in self.wrong else "")
+            self.vertex_list.insert(tk.END, text)
+            self.vertex_list.itemconfigure(i, foreground=BAD if v in self.wrong else UNFINISHED if v in self.unfinished else
+                                           INK if v in self.types else MUTED)
+            if v in chosen:
+                self.vertex_list.selection_set(i)
+        for box in self.end_boxes:
+            box.configure(values=self._listed)
+
+    def next_name(self, kind):
+        """The next free name: g1, g2, ... or v1, v2, ..., or as most of the vertices of this type in the graph are called."""
+        used = [v.rstrip("0123456789") for v in self._listed if self.kinds[v] == kind and v[-1:].isdigit()]
+        prefix = max(dict.fromkeys(used), key=used.count) if used else "g" if kind == graphs.BOUNDARY else "v"
+        k = 1
+        while f"{prefix}{k}" in self.kinds:
+            k += 1
+        return f"{prefix}{k}"
+
+    def add_vertex(self, kind):
+        name = self.name_var.get().strip() or self.next_name(kind)
+        if name in self.kinds:
+            messagebox.showerror("Add vertex", f"There is already a vertex {name}. Its type can be changed below the list of the vertices.")
+            return
+        self.given_response = None
+        self.types[name] = kind
+        self.name_var.set("")
+        self._changed(f"{'Boundary' if kind == graphs.BOUNDARY else 'Interior'} vertex {name} was added.")
+
+    def set_type(self, kind):
+        """Fixes the type of the selected vertices; None: it follows from the valence."""
+        chosen = [self._listed[i] for i in self.vertex_list.curselection()]
+        if not chosen:
+            messagebox.showinfo("Type of a vertex", "Select one or more vertices in the list.")
+            return
+        linked = {v for e in self.edges for v in e[:2]}
+        for v in chosen:
+            if kind is not None:
+                self.types[v] = kind
+            elif v in linked:                                    # a vertex without edges needs a type
+                self.types.pop(v, None)
+        self._changed()
+
+    def delete_vertices(self):
+        chosen = {self._listed[i] for i in self.vertex_list.curselection()}
+        if chosen:
+            self.vertex_list.selection_clear(0, tk.END)
+            self.edge_list.selection_clear(0, tk.END)
+            self.edges = [e for e in self.edges if not chosen & set(e[:2])]
+            self.types = {v: kind for v, kind in self.types.items() if v not in chosen}
+            self._changed()
+
+    def _pick_listed(self):
+        """A double click in the list does the same as a click on the vertex in the picture."""
+        chosen = self.vertex_list.curselection()
+        if len(chosen) == 1:
+            self._pick(self._listed[chosen[0]])
+            self.draw_given()
+
     def _update_info(self):
         if self.given_response is not None:
             run = self.given_response
             self.info.configure(text=f"Only the response is given: boundary {names_text(run.boundary)}, step h = "
                                      f"{number_text(run.h)}, {len(run.pulses)} pulses per pair.", foreground=INK)
             return
+        if not self.kinds:
+            self.info.configure(text="The graph is empty.", foreground=MUTED)
+            return
+        if self.wrong or self.unfinished:
+            pick = lambda group, test: names_text([v for v in self._listed if v in group and test(self.count.get(v, 0))], 8)
+            groups = (("Boundary vertices with more than one edge", pick(self.wrong, lambda n: True)),
+                      ("No edges yet", pick(self.unfinished, lambda n: n == 0)),
+                      ("Interior vertices with only one edge", pick(self.unfinished, lambda n: n == 1)))
+            self.info.configure(text="\n".join(f"{title}: {names}." for title, names in groups if names),
+                                foreground=BAD if self.wrong else UNFINISHED)
+            return
         try:
-            graphs.check(self.edges and [tuple(e[:3]) for e in self.edges])
+            graphs.check([tuple(e[:3]) for e in self.edges])
             edges = self._checked()
             h = graphs.common_step([e[2] for e in self.edges])[0]
         except graphs.GraphError as error:
@@ -1011,8 +1174,6 @@ class ReconstructionGUI:
         if chosen:
             self.edges = [e for i, e in enumerate(self.edges) if i not in chosen]
             self.edge_list.selection_clear(0, tk.END)
-            names = {v for e in self.edges for v in e[:2]}
-            self.positions = {v: p for v, p in self.positions.items() if v in names}
             self._changed()
 
     def _edge_selected(self):
@@ -1022,8 +1183,8 @@ class ReconstructionGUI:
         self.draw_given()
 
     def clear(self):
-        self.edges, self.positions, self.given_response = [], {}, None
-        self._changed("Type the first edge.")
+        self.edges, self.types, self.positions, self.given_response = [], {}, {}, None
+        self._changed("Add the first vertex or type the first edge.")
 
     def random_dialog(self):
         window = tk.Toplevel(self.root)
@@ -1108,24 +1269,27 @@ class ReconstructionGUI:
         except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
             messagebox.showerror("Open", f"The file cannot be read: {error}")
             return
-        self.edges, self.positions = [], {}
+        self.edges, self.types, self.positions = [], {}, {}
         self.given_response = run
         self._changed("Only the response is given.")
 
     def save_graph(self):
-        if not self.edges:
+        if not self.edges and not self.types:
             messagebox.showinfo("Save graph", "There is no given graph.")
             return
         name = filedialog.asksaveasfilename(defaultextension=".json", filetypes=[("JSON files", "*.json")])
         if name:
-            count = graphs.valences([tuple(e[:3]) for e in self.edges])
-            data = {"vertices": [{"name": v, "type": "boundary" if n == 1 else "interior"} for v, n in count.items()],
+            data = {"vertices": [{"name": v, "type": self.kinds[v]} for v in self._listed],
                     "edges": [{"a": a, "b": b, "length": text} for a, b, _, text in self.edges]}
             self._write(name, json.dumps(data, indent=2, ensure_ascii=False))
 
     def save_response(self):
         try:
-            run = self.run or self.given_response or from_graph([tuple(e[:3]) for e in self.edges])
+            run = self.run or self.given_response
+            if run is None:
+                edges = [tuple(e[:3]) for e in self.edges]
+                graphs.check(edges, self.types)
+                run = from_graph(edges)
         except graphs.GraphError as error:
             messagebox.showerror("Save response", str(error))
             return
@@ -1174,10 +1338,11 @@ class ReconstructionGUI:
                 run = self.run
             else:
                 run, edges = None, [tuple(e[:3]) for e in self.edges]      # the response is computed in the background
-                graphs.check(edges)
+                graphs.check(edges, self.types)
                 graphs.common_step([e[2] for e in edges])
         except graphs.GraphError as error:
-            messagebox.showerror("Reconstruct", str(error))
+            hint = ("\n\nAdd or delete edges, or change the type below the list of the vertices." if self.wrong or self.unfinished else "")
+            messagebox.showerror("Reconstruct", str(error) + hint)
             return
         self._stop_playing()
         self.stop_flag = threading.Event()
@@ -1500,34 +1665,41 @@ class ReconstructionGUI:
             canvas.create_text(width / 2, height / 2, text="Only the response is given.\nPress Reconstruct (F5).", font=TITLE,
                                fill=MUTED, justify="center")
             return
-        if not self.edges:
-            canvas.create_text(width / 2, height / 2, text="Type edges in the Setup panel or choose an example.", font=FONT, fill=MUTED)
+        if not self.positions:
+            canvas.create_text(width / 2, height / 2, text="Add vertices and edges in the Setup panel or choose an example.", font=FONT, fill=MUTED)
             return
         edges = self._integer_edges()
         lines = curves(edges, self.positions)
-        frame = self._transform or Frame2D([p for line in lines for p in line], (0, 0, width, height), 70)
-        if self._drag is None:
-            frame = Frame2D([p for line in lines for p in line], (0, 0, width, height), 70)
-            self._frame = frame
+        frame = self._transform
+        if frame is None or self._drag is None:
+            frame = self._frame = Frame2D([p for line in lines for p in line] + list(self.positions.values()), (0, 0, width, height), 70)
         chosen = set(self.edge_list.curselection())
         try:
             hidden = set(graphs.hidden_vertices(edges))
         except (ValueError, KeyError):
             hidden = set()
-        count = graphs.valences(edges)
+        marked = {self._listed[i] for i in self.vertex_list.curselection()} | set(self._picked)
         for i, ((a, b, _), line) in enumerate(zip(edges, lines)):
             self._polyline(canvas, line, frame, fill="#1d4ed8" if i in chosen else BOUNDARY, width=3 if i in chosen else 2)
             self._label(canvas, line, frame, self.edges[i][3])
-        for v in count:
+        for v in self._listed:
             x, y = frame(self.positions[v])
-            r = self._boundary_radius() if count[v] == 1 else 6.5
-            color = "white" if count[v] == 1 else NEW if v in hidden else FOUND
-            canvas.create_oval(x - r, y - r, x + r, y + r, fill=color, outline=BOUNDARY if count[v] == 1 else color, width=2)
-            if v in self._picked:
-                canvas.create_oval(x - 11, y - 11, x + 11, y + 11, outline="#1d4ed8", width=2)
-            self._name(canvas, v, self.positions, list(zip(edges, lines)), frame, v)
-        self._legend(canvas, 14, height - 16, (("white", BOUNDARY, "boundary vertex"), (FOUND, FOUND, "interior vertex"),
-                                               (NEW, NEW, "hidden vertex (nothing attached)")))
+            outer = self.kinds[v] == graphs.BOUNDARY
+            r = self._boundary_radius() if outer else 6.5
+            color = "white" if outer else NEW if v in hidden else FOUND
+            canvas.create_oval(x - r, y - r, x + r, y + r, fill=color, outline=BAD if v in self.wrong else BOUNDARY if outer else color, width=2)
+            if v in self.wrong or v in self.unfinished:
+                canvas.create_oval(x - 10, y - 10, x + 10, y + 10, outline=BAD if v in self.wrong else UNFINISHED,
+                                   width=2 if v in self.wrong else 1, dash=() if v in self.wrong else (3, 3))
+            if v in marked:
+                canvas.create_oval(x - 13, y - 13, x + 13, y + 13, outline="#1d4ed8", width=2)
+            self._name(canvas, v, self.positions, list(zip(edges, lines)), frame, v, BAD if v in self.wrong else INK)
+        legend = [("white", BOUNDARY, "boundary vertex"), (FOUND, FOUND, "interior vertex"), (NEW, NEW, "hidden vertex (nothing attached)")]
+        if self.unfinished:
+            legend.append(("white", UNFINISHED, "needs more edges"))
+        if self.wrong:
+            legend.append(("white", BAD, "too many edges for a boundary vertex"))
+        self._legend(canvas, 14, height - 16, legend)
 
     @staticmethod
     def _legend(canvas, x, y, items):
@@ -1537,7 +1709,7 @@ class ReconstructionGUI:
             x = canvas.bbox(item)[2] + 18
 
     def _vertex_at(self, event):
-        if not self.edges or self.given_response is not None:
+        if self.given_response is not None or not self.positions:
             return None
         best = None
         for v, p in self.positions.items():
@@ -1556,18 +1728,13 @@ class ReconstructionGUI:
         if self._drag is not None:
             self._moved = True
             self.positions[self._drag] = self._transform.back(event.x, event.y)
+            self._loose.discard(self._drag)
             self.draw_given()
 
     def _release(self, _event):
         v, self._drag, self._transform = self._drag, None, None
         if v is not None and not self._moved:
-            self._picked = (self._picked + [v])[-2:]
-            if len(self._picked) == 1:
-                self.a_var.set(v)
-                self.b_var.set("")
-            else:
-                self.b_var.set(v)
-                self.a_var.set(self._picked[0])
+            self._pick(v)
         elif v is None:
             self._picked = []
         if v is not None and self._moved and self.run is not None:
@@ -1578,6 +1745,16 @@ class ReconstructionGUI:
         self.draw_given()
         if len(self._picked) == 2:
             self._picked = []
+
+    def _pick(self, v):
+        """Puts a vertex into the fields 'from' and 'to'."""
+        self._picked = (self._picked + [v])[-2:]
+        if len(self._picked) == 1:
+            self.a_var.set(v)
+            self.b_var.set("")
+        else:
+            self.b_var.set(v)
+            self.a_var.set(self._picked[0])
 
     def draw_flow(self):
         canvas, solution = self.flow, self.current

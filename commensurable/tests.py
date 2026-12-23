@@ -10,6 +10,7 @@ from fractions import Fraction
 
 from . import graphs
 from .details import Details, details_of, details_text
+from .drawing import layout
 from .examples import EXAMPLES, impossible, random_graph
 from .procedure import Run, from_graph, from_response, load_edges, reconstruct, response_to_dict
 
@@ -265,6 +266,26 @@ def test_lengths():
     raise AssertionError("incommensurable lengths were accepted")
 
 
+def test_types():
+    """The types of the vertices are compared with the valences."""
+    edges = [("g1", "v1", 1), ("v1", "v1", 2), ("v1", "g2", 1)]
+    good = {"g1": "boundary", "g2": "boundary", "v1": "interior"}
+    graphs.check(edges, good)
+    graphs.check(edges, {"g1": "boundary"})                                               # the others follow from the valence
+    graphs.check(edges)
+    for types, wrong in (({**good, "g2": "interior"}, ["g2"]), ({**good, "v1": "boundary"}, ["v1"]), ({**good, "v2": "interior"}, ["v2"]),
+                         ({**good, "g3": "boundary", "g1": "interior"}, ["g1", "g3"])):
+        assert sorted(graphs.type_errors(edges, types)) == wrong, types
+        try:
+            graphs.check(edges, types)
+        except graphs.GraphError as error:
+            assert all(v in str(error) for v in wrong)
+        else:
+            raise AssertionError(f"wrong types were accepted: {types}")
+    places = layout([("g1", "a", 1), ("b", "c", 2), ("d", "d", 1)])                       # separate parts of an unfinished graph
+    assert all(abs(x) < 100 for p in places.values() for x in p) and len(set(places.values())) == 5
+
+
 def test_enumeration(boundary, interior):
     row = [0] * 4
     for edges in enumeration(boundary, interior):
@@ -280,7 +301,7 @@ def test_enumeration(boundary, interior):
 
 def main():
     full = "--full" in sys.argv[1:]
-    tests = [(test_lengths, ()), (test_random_generator, ()), (test_random_simple, ()), (test_examples, ()), (test_response_only, ()), (test_random_accessible, ()),
+    tests = [(test_lengths, ()), (test_types, ()), (test_random_generator, ()), (test_random_simple, ()), (test_examples, ()), (test_response_only, ()), (test_random_accessible, ()),
              (test_hidden, ()), (test_completeness, ()), (test_details, ()), (test_peeling, ())]
     tests += [(test_enumeration, key) for key in TABLE if full or key == (1, 2)]
     for test, arguments in tests:

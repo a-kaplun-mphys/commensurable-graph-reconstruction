@@ -1,6 +1,6 @@
 """Version and credits. The version is changed only here; the window, the executable and ``--version`` read it from here."""
 
-__version__ = "2.5.0"
+__version__ = "2.6.0"
 
 APP_NAME = "Commensurable Graph Reconstruction"
 APP_ID = "CommensurableReconstruction"          # used for the executable file name

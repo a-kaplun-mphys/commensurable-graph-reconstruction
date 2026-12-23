@@ -66,8 +66,28 @@ def _natural(name):
     return (str(name).rstrip("0123456789"), int(digits) if digits else -1, str(name))
 
 
-def check(edges):
-    """Raises GraphError if the graph does not belong to the class of the article."""
+BOUNDARY, INTERIOR = "boundary", "interior"
+
+
+def type_errors(edges, types):
+    """The vertices whose given type does not agree with the valence: {name: explanation}. ``types``: {name: type}."""
+    count, out = valences(edges), {}
+    for v, kind in types.items():
+        n = count.get(v, 0)
+        if n == 0:
+            out[v] = f"{v} is {'a boundary' if kind == BOUNDARY else 'an interior'} vertex, but it has no edges."
+        elif kind == BOUNDARY and n != 1:
+            out[v] = f"{v} is a boundary vertex and must have exactly one edge, but its valence is {n}."
+        elif kind == INTERIOR and n == 1:
+            out[v] = f"{v} is an interior vertex, but it has only one edge: a vertex of valence 1 is a boundary vertex."
+    return out
+
+
+def check(edges, types=None):
+    """Raises GraphError if the graph does not belong to the class of the article, or if a vertex has not the type given in ``types``."""
+    wrong = list(type_errors(edges, types or {}).values())
+    if wrong:
+        raise GraphError("\n".join(wrong[:8] + ([f"… and {len(wrong) - 8} more."] if len(wrong) > 8 else [])))
     if not edges:
         raise GraphError("The graph has no edges.")
     neighbours = {}

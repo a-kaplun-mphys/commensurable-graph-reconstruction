@@ -20,6 +20,8 @@ def layout(edges, fixed=None, previous=None):
             d = 0.6 + 0.4 * (length / mean) ** 0.7
             near[i][j] = near[j][i] = min(near[i].get(j, d), d)
     distance = [_distances(near, i) for i in range(n)]
+    apart = 1.2 + 0.6 * max(d for row in distance for d in row if d < math.inf)       # separate parts of an unfinished graph
+    distance = [[min(d, apart) if d == math.inf else d for d in row] for row in distance]
     straight = list({frozenset((index[a], index[b])) for a, b, _ in edges if a != b})
     straight = [tuple(s) for s in straight]
 
