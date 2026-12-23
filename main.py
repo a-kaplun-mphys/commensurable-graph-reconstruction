@@ -13,10 +13,13 @@ from commensurable.version import APP_NAME, CREDITS, __version__
 def self_check():
     """Imports everything and reconstructs an example."""
     import commensurable.gui  # noqa: F401
+    from commensurable import native
     from commensurable.details import details_text
     from commensurable.examples import EXAMPLES, random_graph
     from commensurable.procedure import from_graph, load_edges, reconstruct
     run = reconstruct(from_graph(load_edges(EXAMPLES["main example of the article (Figure 1)"])), wanted=None)
+    if native.file_name() == "listing-windows-x86_64.dll" and not native.available():
+        raise RuntimeError(f"the compiled code for the search cannot be used: {native.error}")
     irrational = [("g1", "x", "sqrt(2)"), ("x", "x", "3*sqrt(2)")]
     load_edges({"edges": [{"a": a, "b": b, "length": n} for a, b, n in irrational]})
     random_graph(40, 20, 30, 9)

@@ -4,15 +4,20 @@
     python -m commensurable.tests --full     all the five enumerations of the article (several minutes)
 """
 import itertools
+import random
 import sys
 import time
 from fractions import Fraction
 
-from . import graphs
+from flint import fmpq
+
+from . import graphs, native
 from .details import Details, details_of, details_text
 from .drawing import layout
 from .examples import EXAMPLES, impossible, random_graph
 from .procedure import Run, from_graph, from_response, load_edges, reconstruct, response_to_dict
+from .solver import Control
+from .layers import LayerSearch
 
 # |Gamma|, p: graphs, visible after gluing, not visible, found by Steps 1-3 only; all of them are found
 TABLE = {(1, 2): (1005, 939, 66, 391), (2, 2): (2422, 2380, 42, 1966), (3, 2): (4388, 4376, 12, 4182),
@@ -274,6 +279,54 @@ def test_orders():
     return f"{len(data)} graphs, {stopped} searches stopped, {entries} entries"
 
 
+def test_native():
+    """The compiled code for the vertices of a layer gives the same lists in the same order as both routines in Python, and it can be stopped."""
+    if not native.available():
+        return "not available: " + native.text()
+    source, calls, results = random.Random(5), 0, 0
+    for _ in range(400):
+        p, size = source.choice((1, 1, 2, 3)), source.randint(1, 4)
+        left = [source.randint(1, 2) for _ in range(size)]
+        rows = [tuple(fmpq(source.choice((0, 1, 1, 2, 3)), source.choice((1, 2, 3, 4))) for _ in range(p)) for _ in range(size)]
+        if not all(map(any, rows)):
+            continue
+        ends = [i for i in range(size) for _ in range(left[i])]                           # a true choice, so that there is something to find
+        source.shuffle(ends)
+        groups = [[] for _ in range(source.randint(1, len(ends)))]
+        for k, i in enumerate(ends):
+            groups[k if k < len(groups) else source.randrange(len(groups))].append(i)
+        nu = [max(2, len(group)) + source.randint(0, 3) for group in groups]
+        sums = [[sum((rows[i][v] for i in group), fmpq(0)) for v in range(p)] for group in groups]
+        search = LayerSearch({(v, w): None for v in range(p) for w in range(v, p)}, [1] * p, 0, 0)
+        rest = [sum((s[v] * s[w] / n for s, n in zip(sums, nu)), fmpq(0)) for v, w in search.pairs]
+        budget = sum(nu) + source.randint(0, 3)
+        for cap in (None, max(nu), max(2, max(nu) - 1)):
+            python = list(search._block(left, rows, rest, budget) if cap is None else search._bounded_block(left, rows, rest, budget, cap))
+            bound = budget if cap is None else min(cap, budget)
+            numbers = search._integers(left, rows, rest, bound)
+            compiled = [] if numbers is None else list(search._native_block(left, budget, bound, numbers))
+            assert python == compiled and (python or cap is not None and cap < max(nu)), (left, rows, rest, budget, cap)
+            calls += 1
+            results += len(python)
+    edges = load_edges(random_graph(6, 1, 7, 3, 0))                                       # one long list, stopped inside of it
+    end = time.time() + 0.3
+
+    def stop():
+        return time.time() > end
+
+    run = reconstruct(from_graph(edges), Control(stop), wanted=None)
+    assert run.status in ("found", "stopped") and not run.complete and time.time() < end + 1.5
+    for order in ("layers", "valence"):
+        numbers = []
+        for native.enabled in (False, True):
+            run = from_graph(load_edges(random_graph(5, 2, 4, 3, 1)))
+            run.order = order
+            reconstruct(run, wanted=None)
+            numbers.append((run.stats.partial, run.stats.rejected, run.stats.repeated, [s.found.edges for s in run.solutions]))
+        assert numbers[0] == numbers[1], order
+    return f"{calls} lists with {results} choices"
+
+
 def _all_done(node):
     return node.done and all(_all_done(child) for child in node.children)
 
@@ -339,7 +392,7 @@ def test_enumeration(boundary, interior):
 def main():
     full = "--full" in sys.argv[1:]
     tests = [(test_lengths, ()), (test_types, ()), (test_random_generator, ()), (test_random_simple, ()), (test_examples, ()), (test_response_only, ()), (test_random_accessible, ()),
-             (test_hidden, ()), (test_completeness, ()), (test_details, ()), (test_peeling, ()), (test_orders, ())]
+             (test_hidden, ()), (test_completeness, ()), (test_details, ()), (test_peeling, ()), (test_orders, ()), (test_native, ())]
     tests += [(test_enumeration, key) for key in TABLE if full or key == (1, 2)]
     for test, arguments in tests:
         started = time.time()

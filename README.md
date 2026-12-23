@@ -44,19 +44,25 @@ separately, and partial graphs which differ only by an isomorphism are considere
 partial graphs are considered in the order of increasing largest valence of the new vertices: first all those with valences ≤ M, then the bound grows by
 one each time. The number M is chosen in the window (2 at first, `--start-valence M` on the command line); if the hidden vertices are known to have
 valences up to n, M = n is a natural choice. The number of the ways to divide the edges between new vertices grows quickly with the valences which are allowed,
-so the expensive part comes last. The graphs found and the number of the partial graphs are the same in both orders. In this order the layers are
-listed in integers, and states without a solution are remembered. If the search is stopped, the program says up to which valence it is complete.
+so the expensive part comes last. The graphs found and the number of the partial graphs are the same in both orders. If the search is stopped, the program says up to which valence it is complete.
 
 For 54 random graphs with 5–10 interior vertices, 1–3 boundary vertices and 6–8 cycles (at most 8 s for each):
 
 | | usual order | small valences first |
 |---|---|---|
-| first graph | 51 of 54 found, 53 s together | 53 of 54 found, 26 s together |
-| all graphs | 36 of 54 finished, 185 s together | 39 of 54 finished, 179 s together |
+| first graph | 53 of 54 found, 13 s together | 54 of 54 found, 11 s together |
+| all graphs | 50 of 54 finished, 64 s together | 49 of 54 finished, 71 s together |
 
-(M = 2; for the first graph M = 4 gives the same.) For single graphs the usual order can be faster. Up to the valence 8 (or M, if it is larger) the choices of a
+(M = 2.) For single graphs the usual order can be faster. Up to the valence 8 (or M, if it is larger) the choices of a
 layer are listed anew for every bound. For larger valences they are listed once and only considered in this order, since repeated lists make the search
 for all graphs much slower. The computations of the article use the usual order.
+
+**Compiled code.** Most of the time goes into listing the possible vertices of a layer. This inner loop is written in C
+(`commensurable/native/listing.c`) and works in integers of 128 bits; it makes the same tests as the Python code in `layers.py` and gives the same lists in the same order.
+The compiled libraries for Windows and Linux (x86-64) are a part of the project, so no compiler is needed. On another system, or if the numbers may
+become too large, the program uses the Python code by itself (`--python-only` does the same). For comparison, the version 2.8.0, without compiled code, found the first
+graph in 51 (usual order, 53 s) and 53 cases (26 s), and finished the search for all graphs in 36 (185 s) and 39 cases (179 s). About → *The inner loop of Step 4* says which code is used. After a change of `listing.c` or for another system:
+`python -m pip install ziglang`, then `python build_native.py` (or `--here`).
 
 **Numbering.** It is the same in the window, in the report and in the saved record, and it follows the layers. A partial graph has one number
 for every layer: 3.1 is the choice 1 of the layer 2 after the choice 3 of the layer 1, and 3.1.2 continues it by the choice 2 of the layer 3.
@@ -132,6 +138,7 @@ python -m commensurable.procedure graph.json --method peeling     # leaf peeling
 python -m commensurable.procedure graph.json --small-first        # Step 4: small valences first
 python -m commensurable.procedure graph.json --start-valence 4    # the same, beginning with all the valences up to 4
 python -m commensurable.procedure --example "main example of the article (Figure 1)"
+python -m commensurable.procedure graph.json --python-only        # without the compiled code
 python -m commensurable.tests                        # tests (about 20 s); --full: also the enumerations of the article
 ```
 
@@ -179,6 +186,7 @@ every time h, 2h, … up to 2|Ω| + h at least (**File → Save response** write
 | `commensurable/solver.py` | the procedure, Steps 1–4, with a record of every step |
 | `commensurable/peeling.py` | the second method, leaf peeling |
 | `commensurable/layers.py` | the search in layers (Step 4) |
+| `commensurable/native/`, `build_native.py` | its inner loop in C, the compiled libraries, and the script which compiles them |
 | `commensurable/procedure.py` | one run, comparison and checks, report, command line |
 | `commensurable/details.py` | the detailed record: used, computed, found, checked |
 | `commensurable/drawing.py`, `gui.py` | pictures and the window |

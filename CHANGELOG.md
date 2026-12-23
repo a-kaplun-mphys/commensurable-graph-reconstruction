@@ -3,6 +3,19 @@
 The version is stored in `commensurable/version.py`. Up to the version 2.0.0 the program was a part of the project
 [graph_propagation](https://github.com/a-kaplun-mphys/graph_propagation).
 
+## [2.9.0] – 2026-12-23
+
+### Changed
+- Step 4 is several times **faster**; the graphs found, their order and the numbers of the partial graphs are the same.
+  - The inner loop, the list of the possible vertices of a layer, is compiled code (C, `commensurable/native`). The libraries for Windows and Linux are included.
+    Without a library, or if the numbers may be too large for 128 bits, the Python code is used.
+  - The edges inside a layer are searched in integers instead of fractions.
+  - The memory management of Python (garbage collection) does not look through the record of the search again and again.
+
+### Added
+- `--python-only` on the command line; the window About says which code is used.
+- `build_native.py` compiles the C code. The test `test_native` compares both codes.
+
 ## [2.8.0] – 2026-12-23
 
 ### Added

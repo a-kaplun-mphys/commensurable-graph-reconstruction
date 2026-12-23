@@ -3,6 +3,7 @@
     python -m commensurable.procedure graph.json
     python -m commensurable.procedure --example "main example of the article (Figure 1)" --all --details
 """
+import gc
 import json
 import time
 from dataclasses import dataclass, field
@@ -10,7 +11,7 @@ from fractions import Fraction
 
 from .exact import text_of
 
-from . import graphs
+from . import graphs, native
 from .peeling import peel
 from .solver import Cancelled, Control, Record, Statistics, solve
 from .space import VertexSpace
@@ -352,6 +353,15 @@ def prepare(run, control=None):
 
 def reconstruct(run, control=None, wanted=1, on_solution=None):
     """Runs the procedure until ``wanted`` pairwise not isometric graphs are found; None: until its end."""
+    before = gc.get_threshold()                                 # the record of a search is large and has no garbage in it:
+    gc.set_threshold(max(100_000, before[0]), 50, 1000)         # it need not be looked through again and again
+    try:
+        return _reconstruct(run, control, wanted, on_solution)
+    finally:
+        gc.set_threshold(*before)
+
+
+def _reconstruct(run, control, wanted, on_solution):
     control = control or Control()
     started = time.time()
     run.stats, run.status, run.complete, run.record, run.families, run.known = Statistics(), "running", False, Record(order=run.order, start=run.start), [], {}
@@ -548,7 +558,9 @@ def main(arguments=None):
                         help="Step 4: partial graphs with small valences first; usually faster")
     parser.add_argument("--start-valence", type=int, metavar="N",
                         help="small valences first: begin with all the valences up to N (usually 2), then increase the bound by one")
+    parser.add_argument("--python-only", action="store_true", help="do not use the compiled code for the inner loop of Step 4")
     options = parser.parse_args(arguments)
+    native.enabled = not options.python_only
     if options.example:
         run = from_graph(load_edges(EXAMPLES[options.example]))
     elif options.file:

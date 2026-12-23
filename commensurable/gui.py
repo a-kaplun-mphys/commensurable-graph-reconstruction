@@ -10,7 +10,7 @@ import webbrowser
 from dataclasses import replace
 from tkinter import filedialog, messagebox, ttk
 
-from . import graphs, version
+from . import graphs, native, version
 from .details import details_of, details_text
 from .drawing import curves, label_point, layers_layout, layout, part
 from .examples import EXAMPLES, impossible, random_graph
@@ -2158,7 +2158,7 @@ class ReconstructionGUI:
         frame = ttk.Frame(window, padding=16)
         frame.pack()
         ttk.Label(frame, text=version.APP_NAME, font=TITLE).pack(anchor="w")
-        ttk.Label(frame, text=f"Version {version.__version__}").pack(anchor="w", pady=(0, 8))
+        ttk.Label(frame, text=f"Version {version.__version__}. The inner loop of Step 4: {native.text()}.", wraplength=420).pack(anchor="w", pady=(0, 8))
         ttk.Label(frame, text=version.DESCRIPTION, wraplength=420).pack(anchor="w")
         ttk.Label(frame, text="Method: " + version.ARTICLE, wraplength=420).pack(anchor="w", pady=(4, 10))
         ttk.Label(frame, text=version.CREDITS).pack(anchor="w")

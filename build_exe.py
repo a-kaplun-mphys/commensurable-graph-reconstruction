@@ -18,13 +18,14 @@ The version is that of commensurable/version.py. On Windows the version and the 
 executable (right click -> Properties -> Details). Executables are built for the operating system you run this script on.
 """
 import argparse
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
 import tempfile
 
-from commensurable import version
+from commensurable import native, version
 
 ROOT = pathlib.Path(__file__).resolve().parent
 BUILD_DIR = ROOT / "build"
@@ -32,7 +33,7 @@ DIST_DIR = ROOT / "dist"
 
 SCRIPT = "main.py"
 HIDDEN_IMPORTS = ("commensurable.gui", "commensurable.graphs", "commensurable.exact", "commensurable.space", "commensurable.solver",
-                  "commensurable.layers", "commensurable.procedure", "commensurable.drawing", "commensurable.examples", "mpmath", "flint")
+                  "commensurable.layers", "commensurable.native", "commensurable.procedure", "commensurable.drawing", "commensurable.examples", "mpmath", "flint")
 EXCLUDES = ("matplotlib", "numpy", "scipy", "PIL", "networkx", "PyQt5", "PyQt6", "PySide6", "IPython", "pytest")
 DOCUMENTS = ("README.md", "CHANGELOG.md")
 
@@ -159,6 +160,11 @@ def build(options, run_pyinstaller):
         arguments += ["--exclude-module", module]
     for module in HIDDEN_IMPORTS:
         arguments += ["--hidden-import", module]
+    library = pathlib.Path(native.__file__).resolve().parent / native.file_name()
+    if library.exists():
+        arguments += ["--add-binary", f"{library}{os.pathsep}commensurable/native"]
+    else:
+        print(f"Note: there is no {library.name}; the executable will use the slower Python code.")
     if sys.platform.startswith("win"):
         version_file = work / "file_version_info.txt"
         write_windows_version_file(version_file)

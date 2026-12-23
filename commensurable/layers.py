@@ -30,6 +30,8 @@ from math import gcd, lcm
 
 from flint import fmpq
 
+from . import native
+
 ZERO = fmpq(0)
 LISTED = 8    # order "valence": up to this valence the choices of a layer are listed anew for every bound; for larger ones all at once (much faster)
 
@@ -396,8 +398,7 @@ class LayerSearch:
             others = sum(ends[i] for i in range(size) if i not in inside)
             left = [ends[i] if i in inside else 0 for i in range(size)]
             part = [r if block[v] == name else ZERO for r, (v, w) in zip(rest, self.pairs)]
-            parts.append(_Cached(self._block(left, sources, part, budget - others) if cap is None else
-                                 self._bounded_block(left, sources, part, budget - others, cap)))
+            parts.append(_Cached(self._list_block(left, sources, part, budget - others, cap)))
 
         def combine(k, budget):
             if k == len(parts):
@@ -411,6 +412,59 @@ class LayerSearch:
                         yield chosen + more
 
         yield from combine(0, budget)
+
+    def _list_block(self, left, sources, rest, budget, cap=None):
+        """The choices for one block of the ends: with the library in C if it can be used, otherwise in Python. The results are the same."""
+        if native.available():
+            bound = budget if cap is None else min(cap, budget)
+            if bound <= native.VALENCE:
+                numbers = self._integers(left, sources, rest, bound)
+                if numbers is None:
+                    return iter(())
+                units, used, pairs, multiple, goal, steps = numbers
+                if native.fits(len(left), len(used), len(pairs), sum(left), max(map(max, steps)), max(goal), multiple, bound, budget):
+                    return self._native_block(left, budget, bound, numbers)
+        return self._block(left, sources, rest, budget) if cap is None else self._bounded_block(left, sources, rest, budget, cap)
+
+    def _native_block(self, left, budget, cap, numbers):
+        units, used, pairs, multiple, goal, steps = numbers
+        known = {}                                         # the fractions s for the integers
+        for chosen in native.listing(left, steps, pairs, goal, multiple, cap, budget, self.check):
+            if chosen[0] == "ticks":
+                self.ticks += chosen[1]
+                continue
+            result = []
+            for column, nu, numerators in chosen:
+                s = known.get(numerators)
+                if s is None:
+                    s = [ZERO] * self.p
+                    for v, a in zip(used, numerators):
+                        s[v] = a * units[v]
+                    known[numerators] = s
+                result.append((column, nu, s))
+            yield result
+
+    def _integers(self, left, sources, rest, cap):
+        """The numbers of ``_bounded_block``: (units g_v, the v with g_v > 0, their pairs, L, the right-hand sides, s_v / g_v); None if there is
+        no solution."""
+        units = [_common([row[v] for row, n in zip(sources, left) if n]) for v in range(self.p)]
+        multiple = lcm(*range(1, cap + 1)) if cap > 1 else 1
+        goal, pairs = [], []
+        for (v, w), e in zip(self.pairs, rest):
+            if not (units[v] and units[w]):
+                if e:
+                    return None
+                continue
+            value = e * multiple / (units[v] * units[w])
+            if value.q != 1:
+                return None
+            goal.append(int(value.p))
+            pairs.append((v, w))
+        used = [v for v in range(self.p) if units[v]]
+        place = {v: k for k, v in enumerate(used)}
+        pairs = [(place[v], place[w]) for v, w in pairs]
+        steps = [[int((row[v] / units[v]).p) if n else 0 for v in used] for row, n in zip(sources, left)]
+        return units, used, pairs, multiple, goal, steps
 
     def _block(self, left, sources, rest, budget):
         size, pairs = len(left), self.pairs
@@ -481,26 +535,14 @@ class LayerSearch:
 
         Let the numbers s_v be multiples of g_v, and let L be the least common multiple of 1, ..., cap. Then sum s_v s_w / nu = rest_vw
         becomes sum (s_v / g_v)(s_w / g_w)(L / nu) = L rest_vw / (g_v g_w), an equation in integers. In particular the right-hand side has to be
-        an integer, which excludes many layers at once. The states without a solution are remembered.
+        an integer, which excludes many layers at once. The states without a solution are remembered. ``native/listing.c`` does the same in C.
         """
         size, cap, count = len(left), min(cap, budget), sum(left)
-        units = [_common([row[v] for row, n in zip(sources, left) if n]) for v in range(self.p)]
-        multiple = lcm(*range(1, cap + 1)) if cap > 1 else 1
-        goal, pairs = [], []
-        for (v, w), e in zip(self.pairs, rest):
-            if not (units[v] and units[w]):
-                if e:
-                    return
-                continue
-            value = e * multiple / (units[v] * units[w])
-            if value.q != 1:
-                return
-            goal.append(int(value.p))
-            pairs.append((v, w))
-        used = [v for v in range(self.p) if units[v]]
+        numbers = self._integers(left, sources, rest, cap)
+        if numbers is None:
+            return
+        units, used, pairs, multiple, goal, steps = numbers
         place = {v: k for k, v in enumerate(used)}
-        pairs = [(place[v], place[w]) for v, w in pairs]
-        steps = [[int((row[v] / units[v]).p) if n else 0 for v in used] for row, n in zip(sources, left)]
         squares = [[a * a for a in row] for row in steps]
         diagonal = [(q, v) for q, (v, w) in enumerate(pairs) if v == w]
         span, width = range(size), range(len(used))
@@ -635,7 +677,11 @@ class LayerSearch:
                 if all(e <= t for e, t in zip(term, target)):
                     places.append((a, b))
                     terms.append(term)
-        reach = [[ZERO] * len(target)]                     # the largest sum of the terms from the place c on
+        units = [lcm(int(t.q), *(int(term[q].q) for term in terms)) for q, t in enumerate(target)]        # integers instead of fractions
+        kept = [q for q, t in enumerate(target) if t]      # if t = 0, all the terms are 0, too
+        terms = [[int((term[q] * units[q]).p) for q in kept] for term in terms]
+        target = [int((target[q] * units[q]).p) for q in kept]
+        reach = [[0] * len(target)]                     # the largest sum of the terms from the place c on
         for (a, b), term in zip(reversed(places), reversed(terms)):
             most = free[a] // 2 if a == b else min(free[a], free[b])
             reach.append([t + most * e for t, e in zip(reach[-1], term)])
@@ -646,14 +692,15 @@ class LayerSearch:
             if not any(target):                            # all the terms are positive: no more edges
                 yield chosen, free
                 return
-            if any(t > e for t, e in zip(target, reach[c])):
-                return
+            for t, e in zip(target, reach[c]):
+                if t > e:
+                    return
             a, b = places[c]
             yield from extend(c + 1, free, target, chosen)
             most = free[a] // 2 if a == b else min(free[a], free[b])
             for m in range(1, most + 1):
                 target = [t - e for t, e in zip(target, terms[c])]
-                if any(t < 0 for t in target):
+                if min(target) < 0:
                     return
                 free = free[:]
                 free[a] -= 1

@@ -24,7 +24,7 @@ The checks are not proofs; the proofs are in the article. The reconstruction is 
 is used only in `statements.py`, for the eikonals and for the waves with a potential.
 
 All the graphs are enumerated or drawn with fixed seeds, and a search which is given up is given up after a fixed number of elementary
-steps, not after a fixed time. So everything except the times does not depend on the computer. (The random numbers are those of
+steps, not after a fixed time (`random_graphs.py` uses only the Python code of the search, because the compiled code counts its steps differently). So everything except the times does not depend on the computer. (The random numbers are those of
 the module `random` of Python; the results were obtained with Python 3.12.)
 
 `common.py` contains the model of the random graphs of the article. The generator of the program (`random_graph` in

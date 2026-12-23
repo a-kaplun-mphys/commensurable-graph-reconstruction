@@ -14,10 +14,12 @@ from collections import Counter
 
 from common import Budget, generator, is_simple, random_kirchhoff_graph
 
+from commensurable import native
 from commensurable.procedure import reconstruct
 from commensurable.solver import Control
 from commensurable.tests import data_of
 
+native.enabled = False           # the compiled code has other elementary steps; with it the searches would be given up at other places
 SEED = 2026
 BUDGET = 500
 # interior vertices, cycles, boundary vertices, longest edge; number of graphs
