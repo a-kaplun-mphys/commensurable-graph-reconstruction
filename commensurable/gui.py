@@ -11,17 +11,18 @@ from dataclasses import replace
 from tkinter import filedialog, messagebox, ttk
 
 from . import graphs, version
-from .details import Details, details_text
+from .details import details_of, details_text
 from .drawing import curves, label_point, layers_layout, layout, part
 from .examples import EXAMPLES, impossible, random_graph
-from .procedure import (RELATION, SHORT_RELATION, edges_text, from_graph, from_response, load_edges, names_text, number_text, reconstruct, report,
-                        report_short, found_as, response_to_dict, step_name, search_text, theorem_text)
+from .procedure import (METHODS, RELATION, SHORT_RELATION, edges_text, from_graph, from_response, load_edges, names_text, number_text, reconstruct, report,
+                        report_short, found_as, response_to_dict, method_text, step_name, search_text, theorem_text)
 from .solver import Cancelled, Control
 
 INK, MUTED, LINE, FAINT = "#111827", "#667085", "#98a2b3", "#e4e7ec"
 FOUND, NEW, OPEN, BOUNDARY = "#0f766e", "#d97706", "#98a2b3", "#475467"
 GOOD, BAD = "#047857", "#b91c1c"
 CHOSEN = "#1d4ed8"
+REST, LIMIT = "#3b82f6", "#dc2626"      # leaf peeling: what is found after it, and the bars where it stops
 CELL = (300, 236)                      # the smallest size of a picture in the tab "All graphs"
 PART_TITLES = {"Used": "WHAT IS USED", "Computed": "WHAT IS COMPUTED", "Found": "WHAT IS FOUND", "Checked": "WHAT IS CHECKED"}
 GROUPS = ("#7e22ce", "#1d4ed8", "#be185d", "#a16207", "#0e7490", "#4d7c0f", "#c2410c", "#6d28d9")
@@ -31,12 +32,20 @@ TIME_LIMITS = {"none": None, "10 s": 10, "1 min": 60, "5 min": 300, "30 min": 18
 
 FLOW = (("R1", "Step 1: response →\nspace of the vertices"), ("P", "Step 2: pass along\none open edge"), ("C?", "Compare\nthe pulses"),
         ("C", "Step 3: close by\nthe last edges"), ("L", "Step 4: hidden vertices,\nlayer by layer"))
+PEELING_FLOW = (("S", "The boundary edges\nfrom the first returns"), ("Q", "Peel a sheaf,\nrecalculate the data"),
+                ("K", "The core:\nthe peeling ends")) + FLOW[2:]
 FLOW_TIPS = {
     "R1": "Step 1. The pulses give the vertex space, the random walk A, the total length and the vertices next to the boundary.",
     "P": "Step 2. If a found vertex has one open edge, the rest of its equation is the vector of the next vertex.",
     "C?": "Step 3. The numbers F(k): pulses between two found vertices through the unknown part. If all of them are explained "
           "by edges, the graph is complete. If not, there are hidden vertices.",
     "C": "Step 3. The remaining edges are read off the numbers F(k).",
+    "S": "The response without the reflections at the boundary is the scattering matrix. Its first terms give the lengths of the boundary edges, "
+         "the valences of their ends, and which of them have a common end.",
+    "Q": "A sheaf is a vertex all of whose edges except one are boundary edges. It is removed, and the scattering matrix is recalculated for the "
+         "smaller graph.",
+    "K": "Every vertex reached has at least two edges which are not found: leaf peeling cannot go on. The recalculated data are given to "
+         "Steps 3 and 4 of the article.",
     "L": "Step 4. The unknown part is built outwards from the found vertices, one step h at a time. The pulses F(2j-2), F(2j-1) "
          "go j steps into it and back, so they test the layer j at once."}
 
@@ -78,6 +87,13 @@ GUIDE = """1. The graph
        at the distance j*h from the found vertices. Only the first j layers influence the pulses F(k) with k < 2j, so
        every layer is tested as soon as it is added, and wrong choices are dropped early.
    The response gives the amplitudes, the eikonals give the times.
+
+   Method 'leaf peeling' (S. Avdonin, P. Kurasov) instead of Steps 1 and 2: the first returns of the waves show the boundary
+   edges, their lengths, the valences of their ends, and which of them have a common end. A vertex all of whose edges except
+   one are boundary edges (a sheaf) is removed, the data are recalculated for the smaller graph, and so on. A tree is found
+   completely. If there are cycles, the peeling stops at the core; the recalculated data are then given to Steps 3 and 4.
+   Both methods give the same graphs. In the pictures the part found by leaf peeling is green, the part found after it is
+   blue, and red bars across the edges show the places where the peeling stops.
 
 5. What is guaranteed
    - Every graph found has the given response (Theorem 1).
@@ -161,6 +177,7 @@ class ReconstructionGUI:
         self._items, self._tree_of = {}, None       # entries of the tree of details; the run and the state it was made for
         self._cells, self._waiting, self._reduced, self._drawn_grid = {}, None, {}, None
         self.detailed = tk.BooleanVar(value=False)
+        self.method = tk.StringVar(value=METHODS["space"])
         self.random_loops, self.random_multiple = tk.BooleanVar(value=True), tk.BooleanVar(value=True)
         self.glued = tk.BooleanVar(value=False)
         self._build()
@@ -189,6 +206,9 @@ class ReconstructionGUI:
         menu.add_command(label="Reconstruct", accelerator="F5", command=self.start)
         menu.add_command(label="Find all graphs", command=self.more)
         menu.add_command(label="Stop", accelerator="Esc", command=self.stop)
+        menu.add_separator()
+        for name in METHODS.values():
+            menu.add_radiobutton(label="Method: " + name, variable=self.method, value=name)
         menu.add_separator()
         menu.add_checkbutton(label="Show every detail of the steps", variable=self.detailed, command=self._fill_explanation)
         menubar.add_cascade(label="Compute", menu=menu)
@@ -322,6 +342,14 @@ class ReconstructionGUI:
         self.stop_button.pack(side=tk.LEFT, padx=(4, 0))
         row = ttk.Frame(box)
         row.pack(fill=tk.X, pady=(6, 0))
+        ttk.Label(row, text="method:").pack(side=tk.LEFT)
+        method = ttk.Combobox(row, textvariable=self.method, values=list(METHODS.values()), width=30, state="readonly")
+        method.pack(side=tk.LEFT, padx=4, fill=tk.X, expand=True)
+        Tooltip(method, "How the part of the graph near the boundary is found. Vertex space: Steps 1 and 2 of the article. Leaf peeling: the sheaves of "
+                        "boundary edges are removed one after another, and the data are recalculated for the smaller graph; it finds trees and stops at the "
+                        "cycles. Then both go on with Steps 3 and 4, and they give the same graphs.")
+        row = ttk.Frame(box)
+        row.pack(fill=tk.X, pady=(6, 0))
         ttk.Label(row, text="time limit:").pack(side=tk.LEFT)
         self.time_limit = tk.StringVar(value="none")
         limit = ttk.Combobox(row, textvariable=self.time_limit, values=list(TIME_LIMITS), width=8, state="readonly")
@@ -384,7 +412,7 @@ class ReconstructionGUI:
         self.used.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self.explain = self._text(side, height=10, width=48)
         self.explain.master.pack(fill=tk.BOTH, expand=True, pady=(4, 6))
-        ttk.Label(side, text="Vertices found (their vectors are known)").pack(anchor="w")
+        ttk.Label(side, text="Vertices found").pack(anchor="w")
         frame = ttk.Frame(side)
         frame.pack(fill=tk.BOTH, expand=False)
         self.table = ttk.Treeview(frame, columns=("name", "valence", "open", "distance"), show="headings", height=6)
@@ -470,6 +498,10 @@ class ReconstructionGUI:
         self.details_frame = ttk.Frame(self.details_side)
         self.details_canvas = self._canvas(self.details_frame, self._draw_item, height=250)
 
+    def _has_record(self):
+        run = self.run
+        return run is not None and (run.space is not None if run.method == "space" else run.record.peeling is not None)
+
     def _fill_tree(self, again=False):
         """The entries of the tree; the lower ones are made when they are opened."""
         run = self.run
@@ -480,14 +512,14 @@ class ReconstructionGUI:
         self._tree_of = now
         self.tree.delete(*self.tree.get_children())
         self._items = {}
-        self.details = Details(run) if run is not None and run.space is not None else None
+        self.details = details_of(run) if self._has_record() else None
         if self.details is None:
             self._show_item()
             return
         top = self._add_items("", self.details.items())
         keep = next((i for i in top if chosen is not None and self._items[i].title == chosen.title), top[min(1, len(top) - 1)])
         for i in top:
-            if self._items[i].key in ("R1", "L"):
+            if self._items[i].key in ("R1", "S", "Q", "L"):
                 self._open_item(i)
                 self.tree.item(i, open=True)
         self.tree.focus(keep)
@@ -548,7 +580,8 @@ class ReconstructionGUI:
                 text.insert(tk.END, item.result[0].upper() + item.result[1:] + ".\n", item.status if item.status in ("ok", "bad") else "muted")
             self._write_parts(text, item)
         text.configure(state=tk.DISABLED)
-        picture = item is not None and (item.node is not None and item.node.graph.nu or isinstance(item.key, tuple) and item.key[0] == "G")
+        picture = item is not None and (item.node is not None and item.node.graph.nu or isinstance(item.key, tuple) and item.key[0] == "G"
+                                        or item.key == "K" and self.current is not None)
         shown = str(self.details_frame) in self.details_side.panes()
         if picture and not shown:
             self.details_side.add(self.details_frame, weight=2)
@@ -568,7 +601,12 @@ class ReconstructionGUI:
             k = item.key[1]
             canvas.create_text(12, 14, anchor="w", font=BOLD, fill=INK, text=f"Graph {k + 1}")
             self._draw_compared(canvas, self.run.solutions[k].found.edges, self.found_positions[k], self.run.solutions[k].picture,
-                                (0, 18, width, height - 4), margin=40)
+                                (0, 18, width, height - 4), margin=40, found=self.run.solutions[k].found)
+            return
+        if item.key == "K" and self.current is not None:
+            canvas.create_text(12, 14, anchor="w", font=BOLD, fill=INK, text=f"Where leaf peeling stops, on the graph {self.solution + 1}")
+            self._draw_compared(canvas, self.current.found.edges, self.found_positions[self.solution], None, (0, 18, width, height - 4), margin=40,
+                                found=self.current.found)
             return
         node, record = item.node, self.run.record
         if node is None or not node.graph.nu:
@@ -633,7 +671,7 @@ class ReconstructionGUI:
             canvas.create_line(*p, (p[0] + q[0]) / 2 + d * nx / norm, (p[1] + q[1]) / 2 + d * ny / norm, *q, smooth=True, fill=color, width=2)
 
     def save_details(self):
-        if self.run is None or self.run.space is None:
+        if not self._has_record():
             messagebox.showinfo("Save the record", "There is no record yet: press Reconstruct (F5).")
             return
         name = filedialog.asksaveasfilename(defaultextension=".txt", filetypes=[("Text files", "*.txt")])
@@ -758,9 +796,14 @@ class ReconstructionGUI:
         canvas.create_text(x + wide - 14, y + 18, anchor="e", font=SMALL, fill=color if good else BAD,
                            text=(SHORT_RELATION[solution.relation] if solution.relation != "unknown" else "") if good else "A CHECK FAILED")
         self._draw_compared(canvas, solution.found.edges, self.found_positions[k], solution.picture,
-                            (x + 6, y + 24, x + wide - 6, y + high - 22), glued=self.glued.get(), margin=30, note=False)
+                            (x + 6, y + 24, x + wide - 6, y + high - 22), glued=self.glued.get(), margin=30, note=False, found=solution.found)
         p = solution.picture
-        words = [f"{len(solution.found.edges)} edges", "visible" if p.visible else "visible after gluing" if p.visible_after_gluing else "not visible"]
+        words = [f"{len(solution.found.edges)} edges"]
+        if p is not None:
+            words.append("visible" if p.visible else "visible after gluing" if p.visible_after_gluing else "not visible")
+        if solution.found.peeled:
+            words.append(f"leaf peeling: {self.run.measure(self._peeled_length(solution.found))} of "
+                         f"{self.run.measure(sum(e[2] for e in solution.found.edges))}")
         if len(self.run.families) > 1:
             words.insert(0, f"family {solution.family + 1}")
         last = canvas.create_text(x + 14, y + high - 15, anchor="w", font=SMALL, fill=MUTED, text=",  ".join(words))
@@ -841,7 +884,7 @@ class ReconstructionGUI:
         return ttk.Style().lookup("TFrame", "background") or self.root.cget("background")
 
     def _build_result(self, tab):
-        self.result_text = tk.Text(tab, wrap="word", height=11, relief="flat", font=FONT, state=tk.DISABLED,
+        self.result_text = tk.Text(tab, wrap="word", height=12, relief="flat", font=FONT, state=tk.DISABLED,
                                    background="#f9fafb", padx=14, pady=10, spacing3=3)
         self.result_text.pack(side=tk.BOTTOM, fill=tk.X)
         self.result_text.tag_configure("head", font=BOLD, spacing1=6)
@@ -1139,8 +1182,9 @@ class ReconstructionGUI:
         self._stop_playing()
         self.stop_flag = threading.Event()
         flag, results, limit = self.stop_flag, self.queue, TIME_LIMITS[self.time_limit.get()]
-        if run is not None:
-            run = replace(run, solutions=[], status="", complete=False)  # the window goes on showing the old one
+        method = next(key for key, name in METHODS.items() if name == self.method.get())
+        if run is not None:                                      # the window goes on showing the old one
+            run = replace(run, solutions=[], status="", complete=False, method=method)
         end = None if limit is None else time.time() + limit
         found = [0]
 
@@ -1161,6 +1205,7 @@ class ReconstructionGUI:
                 if data is None:
                     progress("The response of the graph…")
                     data = from_graph(edges, control.check)
+                    data.method = method
                 reconstruct(data, control, wanted=wanted, on_solution=on_solution)
                 results.put(("done", flag, (data, wanted is None)))
             except Cancelled:                                    # stopped while the response was being computed
@@ -1375,14 +1420,14 @@ class ReconstructionGUI:
         step = found.steps[self.step]
         self.step_label.configure(text=f"{step_name(step)}   ({self.step + 1} of {len(found.steps)})")
         x = 2
-        for label, on in (("Amplitudes: response", step.amplitudes), ("Times: eikonals", step.times)):
+        for label, on in (("Amplitudes: response", step.amplitudes), ("Times: eikonals" if self.run.method == "space" else "Times: arrivals", step.times)):
             width = 8 * len(label) + 14
             self.used.create_rectangle(x, 3, x + width, 24, fill="#e0f2f1" if on else "#f2f4f7", outline="")
             self.used.create_text(x + width / 2, 13, text=label, font=SMALL, fill=FOUND if on else LINE)
             x += width + 8
         text.insert(tk.END, step.title + "\n", "title")
         if self.detailed.get():
-            for item in Details(self.run).of_step(solution, self.step):
+            for item in details_of(self.run).of_step(solution, self.step):
                 text.insert(tk.END, item.title + (f"  –  {item.result}" if item.result else "") + "\n", "item")
                 self._write_parts(text, item)
             text.configure(state=tk.DISABLED)
@@ -1544,9 +1589,10 @@ class ReconstructionGUI:
         now = kinds[self.step] if kinds else None
         before = set(kinds[:self.step]) if kinds else set()
         gap = 16
-        size = (width - 20 - gap * (len(FLOW) - 1)) / len(FLOW)
+        flow = PEELING_FLOW if solution and self.run.method == "peeling" else FLOW
+        size = (width - 20 - gap * (len(flow) - 1)) / len(flow)
         self._flow_boxes = []
-        for k, (kind, text) in enumerate(FLOW):
+        for k, (kind, text) in enumerate(flow):
             x = 10 + k * (size + gap)
             fill, ink, line = ("#fef3e2", "#92400e", NEW) if kind == now else (
                 ("#e0f2f1", FOUND, "#99d5cf") if kind in before else ("#f9fafb", LINE if solution else MUTED, FAINT))
@@ -1589,7 +1635,9 @@ class ReconstructionGUI:
             return
         found, now, positions = solution.found, self.step, self.found_positions[self.solution]
         lines = curves(found.edges, positions)
-        frame = Frame2D([p for line in lines for p in line], (0, 24, width, height - 44), 64)
+        stopped = found.limit is not None and now >= found.limit      # leaf peeling has come to its end
+        frame = Frame2D([p for line in lines for p in line], (0, 24, width, height - (64 if stopped else 44)), 64)
+        shade = lambda birth: NEW if birth == now else REST if found.after_limit(birth) else FOUND
         known = 0
         for (a, b, n), line, births, inner in zip(found.edges, lines, found.pieces, found.points):
             screen = [frame(p) for p in line]
@@ -1597,7 +1645,7 @@ class ReconstructionGUI:
                 if birth <= now:
                     known += 1
                     points = part(screen, k / n, (k + 1) / n)
-                    canvas.create_line(*[c for p in points for c in p], fill=NEW if birth == now else FOUND,
+                    canvas.create_line(*[c for p in points for c in p], fill=shade(birth),
                                        width=4 if birth == now else 3, capstyle=tk.ROUND)
             for k, birth in enumerate(births):                      # open edges of the found vertices
                 ends = [(k / n, 1) if (k == 0 and found.birth[a] <= now) or (k > 0 and inner[k - 1] <= now) else None,
@@ -1617,7 +1665,9 @@ class ReconstructionGUI:
             for k, birth in enumerate(inner):
                 if birth <= now:
                     x, y = part(screen, (k + 1) / n, (k + 1) / n)[0]
-                    canvas.create_oval(x - 2.5, y - 2.5, x + 2.5, y + 2.5, fill="white", outline=NEW if birth == now else FOUND)
+                    canvas.create_oval(x - 2.5, y - 2.5, x + 2.5, y + 2.5, fill="white", outline=shade(birth))
+        if stopped:
+            self._draw_limit(canvas, found, lines, frame)
         step = found.steps[now]
         everything = list(zip(found.edges, lines))
         for v, birth in found.birth.items():
@@ -1628,7 +1678,7 @@ class ReconstructionGUI:
                 canvas.create_oval(x - 4.5, y - 4.5, x + 4.5, y + 4.5, fill="white", outline=BOUNDARY, width=2)
                 self._name(canvas, v, positions, everything, frame, v, BOUNDARY, FONT)
                 continue
-            color = NEW if birth == now else FOUND
+            color = shade(birth)
             canvas.create_oval(x - 7, y - 7, x + 7, y + 7, fill=color, outline="white", width=1)
             self._name(canvas, v, positions, everything, frame, v, color)
         if step.contact:
@@ -1650,12 +1700,46 @@ class ReconstructionGUI:
                            text=f"length found: {self.run.measure(known)} of {self.run.measure(total)}")
         canvas.create_rectangle(14, 32, width - 14, 36, fill=FAINT, outline="")
         canvas.create_rectangle(14, 32, 14 + (width - 28) * known / total, 36, fill=FOUND, outline="")
-        self._legend(canvas, 14, height - 16, ((NEW, NEW, "found in this step"), (FOUND, FOUND, "found before"),
-                                               ("white", BOUNDARY, "boundary")))
-        x = width - 150
-        if width > 520:
-            canvas.create_line(x, height - 16, x + 26, height - 16, fill=OPEN, width=2, dash=(4, 4))
-            canvas.create_text(x + 32, height - 16, text="open edge", anchor="w", font=SMALL, fill=MUTED)
+        before = ((FOUND, FOUND, "found before"),)
+        if stopped:
+            before = ((FOUND, FOUND, "by leaf peeling"), (REST, REST, "after it"))
+            whole = 14 + (width - 28) * self._peeled_length(found) / total
+            canvas.create_rectangle(whole, 32, 14 + (width - 28) * known / total, 36, fill=REST, outline="")
+            canvas.create_line(whole, 28, whole, 40, fill=LIMIT, width=3)
+            self._limit_legend(canvas, 14, height - 36, f"leaf peeling stops here; found by it: {self.run.measure(self._peeled_length(found))} "
+                                                        f"of {self.run.measure(total)}")
+        self._legend(canvas, 14, height - 16, ((NEW, NEW, "found in this step"),) + before + (("white", BOUNDARY, "boundary"),))
+        x, y = (width - 110, height - 36) if stopped else (width - 150, height - 16)
+        if width > 500:
+            canvas.create_line(x, y, x + 26, y, fill=OPEN, width=2, dash=(4, 4))
+            canvas.create_text(x + 32, y, text="open edge", anchor="w", font=SMALL, fill=MUTED)
+
+    @staticmethod
+    def _peeled_length(found):
+        return sum(n for (_, _, n), births in zip(found.edges, found.pieces) if not found.after_limit(max(births)))
+
+    @staticmethod
+    def _draw_limit(canvas, found, lines, frame, away=20, half=6, width=4):
+        """Bars across the edges at the places where the leaf peeling stops: next to the vertices reached, on the edges of the core."""
+        for (a, b, _), line, births in zip(found.edges, lines, found.pieces):
+            if not found.after_limit(max(births)):
+                continue
+            screen = [frame(p) for p in line]
+            total = sum(math.dist(p, q) for p, q in zip(screen, screen[1:])) or 1
+            t = min(away / total, 0.3)
+            for v, place in ((a, t), (b, 1 - t)):
+                if v in found.contact:
+                    points = part(screen, max(place - 0.02, 0), min(place + 0.02, 1))
+                    (x0, y0), (x1, y1) = points[0], points[-1]
+                    x, y = part(screen, place, place)[0]
+                    norm = math.hypot(x1 - x0, y1 - y0) or 1
+                    nx, ny = -(y1 - y0) / norm * half, (x1 - x0) / norm * half
+                    canvas.create_line(x - nx, y - ny, x + nx, y + ny, fill=LIMIT, width=width)
+
+    @staticmethod
+    def _limit_legend(canvas, x, y, text):
+        canvas.create_line(x + 4, y - 7, x + 4, y + 7, fill=LIMIT, width=4)
+        canvas.create_text(x + 14, y, text=text, anchor="w", font=SMALL, fill=LIMIT)
 
     def draw_response(self):
         canvas = self.response_canvas
@@ -1777,7 +1861,7 @@ class ReconstructionGUI:
             canvas.create_text(half + 16, 18, anchor="w", font=BOLD, fill=INK, text="Graph found" + number + (", glued" if glued else ""))
             names = {v: f"{v} = {w}" for v, w in (solution.isometry or {}).items() if v not in run.boundary and v != w}
             self._draw_compared(canvas, solution.found.edges, self.found_positions[self.solution], solution.picture,
-                                (half, 24, width, height - 8), names, glued)
+                                (half, 24, width, height - 8), names, glued, found=solution.found)
             text.insert(tk.END, RELATION[solution.relation] + "\n", "head")
             for check in solution.checks:
                 text.insert(tk.END, "✓ " if check.passed else "✗ ", "good" if check.passed else "bad")
@@ -1789,32 +1873,39 @@ class ReconstructionGUI:
         text.insert(tk.END, theorem_text(run) + "\n")
         p, S = run.picture, run.space
         if p is not None and S is not None:
-            text.insert(tk.END, f"Vertex space: dimension {S.N}. The given graph has {p.size} vertices after the division into "
+            text.insert(tk.END, f"Vertex space{' (for the comparison)' if run.method != 'space' else ''}: dimension {S.N}. The given graph has {p.size} vertices after the division into "
                                 f"pieces of length {number_text(run.h)}, with {p.distinct} different vectors.\n", "muted")
         s = run.stats
-        text.insert(tk.END, f"Search: points passed in Step 2: {s.passed}; partial graphs in Step 4: {s.partial}, contradictions: {s.rejected}, "
+        text.insert(tk.END, method_text(run) + "\n", "muted")
+        text.insert(tk.END, f"Search: partial graphs in Step 4: {s.partial}, contradictions: {s.rejected}, "
                             f"repetitions skipped: {s.repeated}; time {run.seconds:.1f} s.\n", "muted")
         text.configure(state=tk.DISABLED)
 
-    def _draw_compared(self, canvas, edges, positions, picture, box, names=None, glued=False, margin=60, note=True):
+    def _draw_compared(self, canvas, edges, positions, picture, box, names=None, glued=False, margin=60, note=True, found=None):
+        """``found``: the graph found, if its picture has to show how far the leaf peeling went."""
         if glued:                                             # the reduced graph; its new vertices are q1, q2, ...
             fresh, rename = {}, lambda v: fresh.setdefault(v, f"q{len(fresh) + 1}") if isinstance(v, tuple) else v
             edges = [(rename(a), rename(b), n) for a, b, n in picture.reduced]
             if id(picture) not in self._reduced:
                 ends = {v: p for v, p in positions.items() if v in self.run.boundary} if len(self.run.boundary) > 1 else {}
                 self._reduced[id(picture)] = layout(edges, fixed=ends, previous=positions)
-            positions, picture = self._reduced[id(picture)], None
+            positions, picture, found = self._reduced[id(picture)], None, None
         lines = curves(edges, positions)
         frame = Frame2D([p for line in lines for p in line], box, margin)
         count = graphs.valences(edges)
-        for (a, b, n), line in zip(edges, lines):
-            self._polyline(canvas, line, frame, fill=BOUNDARY, width=2)
+        peeled = found is not None and found.peeled
+        for i, ((a, b, n), line) in enumerate(zip(edges, lines)):
+            color = BOUNDARY if not peeled else REST if found.after_limit(max(found.pieces[i])) else FOUND
+            self._polyline(canvas, line, frame, fill=color, width=3 if peeled and note else 2)
             self._label(canvas, line, frame, self.run.measure(n))
+        if peeled and found.limit is not None:
+            self._draw_limit(canvas, found, lines, frame, *(() if box[3] - box[1] > 320 else (13, 4.5, 3)))
         for v in count:
             x, y = frame(positions[v])
             r = 4.5 if count[v] == 1 else 6.5
-            canvas.create_oval(x - r, y - r, x + r, y + r, fill="white" if count[v] == 1 else FOUND,
-                               outline=BOUNDARY if count[v] == 1 else FOUND, width=2)
+            color = REST if peeled and found.after_limit(found.birth[v]) else FOUND
+            canvas.create_oval(x - r, y - r, x + r, y + r, fill="white" if count[v] == 1 else color,
+                               outline=BOUNDARY if count[v] == 1 else color, width=2)
             self._name(canvas, v, positions, list(zip(edges, lines)), frame, (names or {}).get(v, v))
         for k, group in enumerate(picture.groups if picture else ()):
             color = GROUPS[k % len(GROUPS)]
@@ -1829,6 +1920,13 @@ class ReconstructionGUI:
         if picture and picture.groups and note:
             canvas.create_text(box[0] + 16, box[3] - 8, anchor="w", font=SMALL, fill=MUTED,
                                text="Rings of one colour: points with equal waves, which can be glued.")
+        if peeled and note:
+            y = box[3] - (28 if picture and picture.groups else 8)
+            if found.limit is None:
+                self._legend(canvas, box[0] + 16, y, ((FOUND, FOUND, "found by leaf peeling: the whole graph"),))
+            else:
+                self._legend(canvas, box[0] + 16, y, ((FOUND, FOUND, "found by leaf peeling"), (REST, REST, "found by Steps 3 and 4")))
+                self._limit_legend(canvas, box[0] + 16, y - 20, "leaf peeling stops here")
 
     # ------------------------------------------------------------------ help
     def show_guide(self):

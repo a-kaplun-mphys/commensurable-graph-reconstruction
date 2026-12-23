@@ -5,7 +5,7 @@ Input: a VertexSpace, i.e. only the pulses of the response. ``solve`` yields the
 
 Kinds of the records: R1 the space (Step 1), P passing along a single open edge (Step 2), C closing by edges between
 found vertices (Step 3), C? closing is not possible, L the search in layers (Step 4) for
-hidden vertices (``layers.py``).
+hidden vertices (``layers.py``). The records of the leaf peeling (``peeling.py``): S the boundary edges, Q a sheaf, K the core.
 """
 from dataclasses import dataclass, field
 
@@ -40,12 +40,15 @@ class Record:
     active: list = field(default_factory=list)      # the found vertices with open edges
     pulses: object = None     # the numbers Phi
     closing: list = field(default_factory=list)     # what was done in Step 3: ("edge", x, y, length, n, rest), ...
+    count: int = 0            # how many of the numbers F are compared in Step 3
     search: object = None     # LayerSearch; its ``root`` is the record of Step 4
+    peeling: object = None    # peeling.Peeling, if the leaves are peeled off instead of Steps 1 and 2
 
 
 @dataclass
 class Statistics:
     passed: int = 0           # points found in Step 2
+    peeled: int = 0           # sheaves peeled off
     closed: int = 0           # was Step 3 successful
     partial: int = 0          # partial graphs continued in Step 4
     repeated: int = 0         # isomorphic to a partial graph considered before
@@ -80,11 +83,12 @@ class State:
         self.hidden_names, self.active = {}, []
         self.node = None                      # the record of this graph in Step 4
         self.came = []                        # Step 2: from which vertex a vertex was reached; None in Step 1
+        self.contact = []                     # leaf peeling: the vertices where it stops
         self.reason = ""
 
     def copy(self):
-        new = State(self.S, self.measure)
-        for key in ("v", "nu", "op", "z", "links", "names", "steps", "came"):
+        new = type(self)(self.S, self.measure)
+        for key in ("v", "nu", "op", "z", "links", "names", "steps", "came", "contact"):
             setattr(new, key, getattr(self, key)[:])
         return new
 
@@ -341,12 +345,11 @@ def _pass(state, stats):
     return True
 
 
-def hidden_graphs(state, active, pulses, control, stats, record):
-    """Step 4: all the ways to complete the graph; yields states with ``hidden``."""
+def hidden_graphs(state, active, pulses, last, control, stats, record):
+    """Step 4: all the ways to complete the graph; yields states with ``hidden``. ``last``: the largest k needed."""
     count = len(active)
     phi = {(a, b): pulses.between(a, b) for a in range(count) for b in range(a, count)}
-    left = int(state.left.p)
-    search = LayerSearch(phi, [int(state.op[x].p) for x in active], left, state.S.N + left // 2 + 2)
+    search = LayerSearch(phi, [int(state.op[x].p) for x in active], int(state.left.p), last)
 
     def check(message=None):
         stats.partial, stats.repeated, stats.rejected = search.partial_graphs, search.repeated, search.rejected
@@ -444,9 +447,15 @@ def solve(space, measure=str, control=None, stats=None, record=None):
         record.failure = "there are open edges, but the sum of the valences of the found vertices is already the whole one"
         return
     control.check(f"Step 3: {len(state.v)} vertices found, {len(active)} with open edges")
-    pulses = _Pulses(state, active, control.check)
-    record.active, record.pulses = active, pulses
-    F = pulses.passage_numbers(2 * space.N + 2)
+    yield from continue_from(state, active, _Pulses(state, active, control.check), 2 * space.N + 2,
+                             space.N + int(state.left.p) // 2 + 2, control, stats, record)
+
+
+def continue_from(state, active, pulses, count, last, control, stats, record):
+    """Steps 3 and 4: ``count`` numbers F are compared in Step 3, those up to ``last`` in Step 4."""
+    measure = state.measure
+    record.active, record.pulses, record.count = active, pulses, count
+    F = pulses.passage_numbers(count)
     found, why, pair = close(state, active, F, record.closing)
     record.closing.append(("result", found, why))
     chosen = {pair: f for pair, f in F.items() if pair[0] != pair[1]} or F
@@ -470,4 +479,4 @@ def solve(space, measure=str, control=None, stats=None, record=None):
         contact = pair if pair and pair[2] else ()
         state.record("C?", "Comparing the waves: closing is not possible", [f"{why[0].upper()}{why[1:]}."], times=True,
                      table=table, contact=contact)
-    yield from hidden_graphs(state, active, pulses, control, stats, record)
+    yield from hidden_graphs(state, active, pulses, last, control, stats, record)

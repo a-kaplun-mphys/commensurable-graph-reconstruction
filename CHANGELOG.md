@@ -3,6 +3,19 @@
 The version is stored in `commensurable/version.py`. Up to the version 2.0.0 the program was a part of the project
 [graph_propagation](https://github.com/a-kaplun-mphys/graph_propagation).
 
+## [2.5.0] – 2026-12-23
+
+### Added
+- **Leaf peeling** (S. Avdonin, P. Kurasov) as a second method, chosen in the window or by `--method peeling`. The boundary edges are read off the first
+  returns, sheaves are removed one after another, and the data are recalculated for the smaller graph, in exact arithmetic. Trees are found
+  completely; with cycles the peeling stops at the core, and Steps 3 and 4 go on from the recalculated data. All its steps are shown in
+  the tabs Procedure and Details as well. Red bars across the edges show exactly where the peeling stops; the part found by it and the
+  rest have different colours and their lengths are given.
+- Tests which compare both methods: the same graphs, and the same numbers Φ for the core.
+
+### Changed
+- If all the edges are found before Step 3 (a tree, for example), the program says at once that there is no other graph.
+
 ## [2.4.0] – 2026-12-23
 
 ### Changed

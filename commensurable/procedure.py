@@ -11,6 +11,7 @@ from fractions import Fraction
 from .exact import text_of
 
 from . import graphs
+from .peeling import peel
 from .solver import Cancelled, Control, Record, Statistics, solve
 from .space import VertexSpace
 
@@ -49,6 +50,9 @@ class FoundGraph:
     n unit pieces of the edge i, ``points[i]`` those of its inner points; ``birth[v]`` of the vertices;
     ``open[k][v]`` the number of the open edges of v after the step k; ``distance[v]`` the distances to the boundary;
     ``everything``: (birth, valence, name or "", distances) of all the points.
+
+    If the leaves were peeled off: ``limit`` is the number of the step at which this ended (None: the whole graph was found by it), and
+    ``contact`` are the vertices where it stopped. Everything with a birth step before ``limit`` was found by leaf peeling.
     """
 
     def __init__(self, state):
@@ -63,6 +67,8 @@ class FoundGraph:
             for i in range(step.layer + 1):
                 layer_birth.setdefault(i, k)
         last = len(state.steps) - 1
+        self.peeled = state.steps[0].kind == "S"
+        self.limit = next((k for k, step in enumerate(state.steps) if step.kind == "K"), None)
         units = []                                               # (node, node, birth)
         births = dict(vertex_birth)
         for g, c in zip(boundary, state.S.c):
@@ -99,6 +105,7 @@ class FoundGraph:
                 continue
             name = state.names[node] if isinstance(node, int) else state.hidden_names[node[1]]
             names[node] = name + "'" if name in taken else name    # no clash with the names of the boundary
+        self.contact = [names[x] for x in state.contact]
         self.edges, self.pieces, self.points = [], [], []
         used = set()
         for node in names:
@@ -140,6 +147,11 @@ class FoundGraph:
         self.distance = {name: tuple(away[node]) for node, name in names.items() if node not in ends}
         self.everything = sorted(((births[node], len(at[node]), names.get(node, ""), tuple(away[node]))
                                   for node in at if node not in ends), key=lambda t: (t[0], graphs._natural(t[2])))
+
+
+    def after_limit(self, birth):
+        """Was this part found after the leaf peeling had stopped?"""
+        return self.peeled and self.limit is not None and birth >= self.limit
 
 
 # ---------------------------------------------------------------------- comparison with the given graph
@@ -187,13 +199,18 @@ class Solution:
     family: int = 0                # graphs of one family are related by gluing (equal reduced graphs)
 
 
+METHODS = {"space": "vertex space (Kaplun, Belishev)", "peeling": "leaf peeling (Avdonin, Kurasov)"}
+
+
 @dataclass
 class Run:
     h: object                      # the step
     boundary: list
     pulses: list
     edges: list = None             # integer edges of the given graph, None if only the response is given
-    space: VertexSpace = None
+    method: str = "space"          # how the first part of the graph is found, see METHODS
+    space: VertexSpace = None      # with the leaf peeling it is computed only if it is needed for the comparison of the graphs
+    space_seconds: float = 0.0
     picture: Picture = None
     solutions: list = field(default_factory=list)
     families: list = field(default_factory=list)       # the reduced graphs of the families
@@ -242,38 +259,49 @@ def _number(run, kind, edges, others):
     return same
 
 
-def _solution(run, found, seconds):
-    edges, space = found.edges, run.space
-    checks = []
+def _solution(run, found, seconds, control):
+    """The graph found with its checks and its relation to the given one."""
+    edges = found.edges
+    solution = Solution(found, [], "unknown", seconds, None)
     again = graphs.pulses(edges, run.boundary, len(run.pulses))
-    checks.append(Check(f"Response of the graph found: all {len(run.pulses)} pulses of every pair coincide with the given ones",
-                        again == run.pulses))
-    length = sum(e[2] for e in edges)
-    checks.append(Check(f"Total length {run.measure(length)}, the value determined by the response",
-                        length == space.steps))
-    picture = Picture(edges, space)
+    solution.checks.append(Check(f"Response of the graph found: all {len(run.pulses)} pulses of every pair coincide with the given ones",
+                                 again == run.pulses))
+    if run.edges is not None:
+        solution.isometry = graphs.isometry(edges, run.edges)
+        solution.relation = "different" if solution.isometry is None else "isometric"
+    if run.space is None and (found.state.hidden is not None or solution.relation == "different"):
+        prepare(run, control)                                  # leaf peeling: the vectors are needed for the comparison
+        for earlier in run.solutions:
+            _compare(run, earlier)
+    core = run.record.peeling.core if run.record.peeling is not None else None
+    steps = run.space.steps if run.space is not None else (found.state.S.uu + len(run.boundary)) / 2 if core and core["left"] else None
+    if steps is not None:
+        length = sum(e[2] for e in edges)
+        solution.checks.append(Check(f"Total length {run.measure(length)}, the value determined by the response", length == steps))
+    if run.space is not None:
+        _compare(run, solution)
+    return solution
+
+
+def _compare(run, solution):
+    """What the vectors in the vertex space say about the graph found."""
+    edges, space = solution.found.edges, run.space
+    picture = solution.picture = Picture(edges, space)
     # (V3) of Theorem 4 for the basis vectors: sum_v nu_v <x, a_v><y, a_v> = <x, y>
     unit = graphs.valences([(a, b, 1) for a, b in graphs.subdivide(edges)])
     total = space.G * 0
     for v, a in picture.vectors.items():
         row = space.G * a
         total = total + unit[v] * (row * row.transpose())
-    checks.append(Check("Conditions (V1)–(V3) of Theorem 4: the vectors of the vertices form a vertex system",
-                        total == space.G and _equations(edges, picture, space)))
-    relation, mapping = "unknown", None
-    if run.edges is not None:
-        mapping = graphs.isometry(edges, run.edges)
-        if mapping is not None:
-            relation = "isometric"
-        elif graphs.isometry(picture.reduced, run.picture.reduced) is not None:
-            relation = "gluing"
-        else:
-            relation = "different"
+    solution.checks.append(Check("Conditions (V1)–(V3) of Theorem 4: the vectors of the vertices form a vertex system",
+                                 total == space.G and _equations(edges, picture, space)))
+    if solution.relation == "different" and graphs.isometry(picture.reduced, run.picture.reduced) is not None:
+        solution.relation = "gluing"
     family = _number(run, "family", picture.reduced, lambda k: run.families[k])
     if family is None:
         family = len(run.families)
         run.families.append(picture.reduced)
-    return Solution(found, checks, relation, seconds, picture, mapping, family)
+    solution.family = family
 
 
 def _equations(edges, picture, space):
@@ -309,12 +337,14 @@ SHORT_RELATION = {"isometric": "the given graph", "gluing": "related by gluing",
 
 def prepare(run, control=None):
     """Step 1: the vertex space and what is seen of the given graph."""
-    control = control or Control()
-    control.check("Step 1: the vertex space")
-    run.space = VertexSpace(run.pulses, run.boundary, control.check)
+    control, started = control or Control(), time.time()
+    name = "Step 1" if run.method == "space" else "Comparison of the graphs"
+    control.check(f"{name}: the vertex space")
+    space = VertexSpace(run.pulses, run.boundary, control.check)
     if run.edges is not None:
-        control.check("Step 1: comparison data")
-        run.picture = Picture(run.edges, run.space)
+        control.check(f"{name}: comparison data")
+        run.picture = Picture(run.edges, space)
+    run.space, run.space_seconds = space, time.time() - started
     return run
 
 
@@ -324,20 +354,25 @@ def reconstruct(run, control=None, wanted=1, on_solution=None):
     started = time.time()
     run.stats, run.status, run.complete, run.record, run.families, run.known = Statistics(), "running", False, Record(), [], {}
     try:
-        if run.space is None:
-            prepare(run, control)
-        for state in solve(run.space, run.measure, control, run.stats, run.record):
+        if run.method == "peeling":
+            states = peel(run.pulses, run.boundary, run.measure, control, run.stats, run.record)
+        else:
+            if run.space is None:
+                prepare(run, control)
+            states = solve(run.space, run.measure, control, run.stats, run.record)
+        for state in states:
             found = FoundGraph(state)
             same = _number(run, "graph", found.edges, lambda k: run.solutions[k].found.edges)
             if state.node is not None:
                 state.node.same = len(run.solutions) if same is None else same
             if same is not None:
                 continue
-            solution = _solution(run, found, time.time() - started)
+            solution = _solution(run, found, time.time() - started, control)
             run.solutions.append(solution)
             if on_solution is not None:
                 on_solution(solution)
             if wanted is not None and len(run.solutions) >= wanted:
+                run.complete = run.record.pulses is None        # no open edges before Step 3: there is no other graph
                 break
         else:
             run.complete = True
@@ -354,19 +389,34 @@ def reconstruct(run, control=None, wanted=1, on_solution=None):
 
 # ---------------------------------------------------------------------- report
 def theorem_text(run):
-    """What the article guarantees for the given graph."""
+    """What is guaranteed for the given graph."""
     text = ("Every graph found has the given response, and if the search comes to its end, all the Kirchhoff graphs with "
             "lengths that are multiples of h and with this response are found (Theorem 1).")
-    p = run.picture
-    if p is None:
+    if run.edges is None:
         return text
-    if p.accessible:
+    hidden, p = graphs.hidden_vertices(run.edges), run.picture
+    if not hidden:
         return ("There are no hidden vertices: every branching vertex of the cyclic part carries a tree or a boundary "
                 "edge, or the graph is a tree. Steps 1–3 find it, and it is the only graph without hidden vertices which has this response "
                 "(Theorem 3); graphs with hidden vertices may have the same response. " + text)
-    seen = ("visible from the boundary" if p.visible else "visible from the boundary after gluing" if p.visible_after_gluing
-            else "not visible from the boundary")
-    return f"Hidden vertices: {names_text(p.hidden)}. The graph is {seen}; the method does not need visibility. " + text
+    seen = "" if p is None else " The graph is " + (
+        "visible from the boundary" if p.visible else "visible from the boundary after gluing" if p.visible_after_gluing
+        else "not visible from the boundary") + "; the method does not need visibility."
+    return f"Hidden vertices: {names_text(hidden)}.{seen} " + text
+
+
+def method_text(run):
+    """The method, how far it went and its time."""
+    log = run.record.peeling
+    if run.method != "peeling" or log is None:
+        return f"Method: the vertex space, computed in {run.space_seconds:.2f} s; points passed in Step 2: {run.stats.passed}."
+    text = f"Method: leaf peeling, sheaves removed: {run.stats.peeled}, time {log.seconds:.2f} s."
+    if log.core is None:
+        return text + (" The whole graph is found by it: a tree." if run.solutions else "")
+    names = [run.record.state.names[x] for x in log.core["contact"]]
+    return (text + f" It finds the length {run.measure(log.core['found'])} of {run.measure(log.core['whole'])} and stops at the "
+            f"vert{'ex' if len(names) == 1 else 'ices'} {names_text(names)} of the core (red bars in the pictures). The rest is found by Steps 3 and 4 of the "
+            "article from the recalculated data.")
 
 
 def search_text(run):
@@ -388,7 +438,8 @@ def edges_text(run, edges):
     return ", ".join(f"{a}–{b}: {run.measure(n)}" for a, b, n in edges)
 
 
-STEP_NAMES = {"R1": "Step 1", "P": "Step 2", "C?": "Step 3", "C": "Step 3", "L": "Step 4"}
+STEP_NAMES = {"R1": "Step 1", "P": "Step 2", "C?": "Step 3", "C": "Step 3", "L": "Step 4",
+              "S": "Leaves", "Q": "Peeling", "K": "Core"}
 
 
 def found_as(solution):
@@ -409,12 +460,14 @@ def report(run):
         lines += [f"  given graph: {edges_text(run, run.edges)}"]
     lines += [f"  boundary: {', '.join(run.boundary)};  step h = {number_text(run.h)}",
               f"  response: {len(run.pulses)} pulses per pair, times {L(1)} … {L(len(run.pulses))}"]
-    if run.space is None:
+    if run.space is None and run.method == "space":
         return "\n".join(lines)
     S = run.space
-    lines += ["", "SPACE OF THE VERTICES (Section 4)",
-              f"  N = dim H = {S.N}",
-              f"  total length from the response: |Ω| = {L(int(S.steps.p))}"]
+    lines += ["", "METHOD", "  " + method_text(run)]
+    if S is not None:
+        lines += ["", "SPACE OF THE VERTICES (Section 4)" + (", used for the comparison of the graphs" if run.method != "space" else ""),
+                  f"  N = dim H = {S.N}",
+                  f"  total length from the response: |Ω| = {L(int(S.steps.p))}"]
     if run.picture is not None:
         p = run.picture
         lines += [f"  vertices of the given graph with the step h: {p.size}, distinct vectors: {p.distinct}",
@@ -434,7 +487,7 @@ def report(run):
         lines += [f"    {'ok  ' if c.passed else 'FAIL'} {c.text}" for c in solution.checks]
         lines += ["    " + RELATION[solution.relation]]
     lines += ["", "SEARCH", "  " + search_text(run),
-              f"  Step 2: {s.passed} points; Step 4: partial graphs {s.partial}, contradictions: {s.rejected}, "
+              f"  Step 4: partial graphs {s.partial}, contradictions: {s.rejected}, "
               f"repetitions skipped: {s.repeated}; {run.seconds:.1f} s"]
     return "\n".join(lines)
 
@@ -464,6 +517,8 @@ def main(arguments=None):
     parser.add_argument("--all", action="store_true", help="find all the graphs with this response")
     parser.add_argument("--details", action="store_true",
                         help="the detailed record: what is used, computed, found and checked at every step")
+    parser.add_argument("--method", choices=list(METHODS), default="space",
+                        help="space: vertex space (Kaplun, Belishev); peeling: leaf peeling (Avdonin, Kurasov), then Steps 3 and 4 if there are cycles")
     options = parser.parse_args(arguments)
     if options.example:
         run = from_graph(load_edges(EXAMPLES[options.example]))
@@ -473,6 +528,7 @@ def main(arguments=None):
         run = from_response(data) if "response" in data else from_graph(load_edges(data))
     else:
         parser.error("give a file or --example")
+    run.method = options.method
     run = reconstruct(run, wanted=None if options.all else 1)
     if options.details:
         from .details import details_text

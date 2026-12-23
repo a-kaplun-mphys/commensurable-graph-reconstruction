@@ -9,7 +9,7 @@ import time
 from fractions import Fraction
 
 from . import graphs
-from .details import Details, details_text
+from .details import Details, details_of, details_text
 from .examples import EXAMPLES, impossible, random_graph
 from .procedure import Run, from_graph, from_response, load_edges, reconstruct, response_to_dict
 
@@ -88,7 +88,7 @@ def test_examples():
 def check_details(run):
     """In the detailed record no check fails on the way to a graph, and every rejected choice has a check which fails."""
     count, ways, numbers = 0, set(), set()
-    details = Details(run, None)
+    details = details_of(run, None)
     queue = details.items()
     for item in queue:
         parts = dict(item.parts())
@@ -194,6 +194,58 @@ def test_random_simple():
     assert impossible(4, 3, 4, False, False) and not impossible(4, 3, 3, False, False)       # K_4 has three cycles
 
 
+def test_peeling():
+    """Leaf peeling and the method of the article give the same graphs and the same numbers Phi for the core."""
+    data = [(name, load_edges(edges)) for name, edges in EXAMPLES.items()]
+    for seed in range(7):
+        data += [((n, seed), load_edges(random_graph(*n, seed))) for n in ((5, 2, 4, 3), (6, 8, 0, 5), (5, 5, 3, 4), (4, 1, 5, 2), (7, 6, 2, 3))]
+    equal = entries = 0
+    for name, edges in data:
+        first, second = from_graph(edges), from_graph(edges)
+        second.method = "peeling"
+        reconstruct(first, wanted=None)
+        reconstruct(second, wanted=None)
+        assert first.complete and second.complete and len(first.solutions) == len(second.solutions), name
+        assert all(any(graphs.isometry(a.found.edges, b.found.edges) for b in second.solutions) for a in first.solutions), name
+        assert all(c.passed for s in second.solutions for c in s.checks), name
+        assert sorted(s.relation for s in first.solutions) == sorted(s.relation for s in second.solutions), name
+        core = second.record.peeling.core
+        for solution in second.solutions:                                                 # the peeling stops exactly at the core
+            found = solution.found
+            rest = [e for e, births in zip(found.edges, found.pieces) if found.after_limit(max(births))]
+            assert all(found.after_limit(birth) == found.after_limit(max(births)) for births in found.pieces for birth in births), name
+            inner = graphs.core(found.edges)
+            assert sorted(rest) == sorted(inner), name
+            total, inside = graphs.valences(found.edges), graphs.valences(inner)
+            assert set(found.contact) == {v for v in inside if total[v] > inside[v]}, name
+            if core is not None:
+                assert core["whole"] - core["found"] == sum(e[2] for e in inner), name
+        cycles = len(second.edges) - len(graphs.valences(second.edges)) + 1
+        assert (core is None) == (cycles == 0), name                                      # a tree is peeled completely
+        assert cycles or second.space is None and {s.kind for s in second.solutions[0].found.steps} <= {"S", "Q"}, name
+        if core is not None and first.record.pulses is not None and second.record.pulses is not None:
+            a, b = first.record, second.record
+            if [a.state.S.coordinates(a.state.v[x]) for x in a.active] == [_distances(second, x) for x in b.active]:
+                assert all(p == q for p, q in zip(a.pulses.values, b.pulses.values)), name
+                equal += 1
+        entries += check_details(second)
+    assert equal > 10, equal
+    run = from_graph(load_edges(EXAMPLES["tree"]))                                        # a wrong response is noticed
+    run.method = "peeling"
+    run.pulses[3][run.boundary[0], run.boundary[0]] += Fraction(1, 7)
+    try:
+        reconstruct(run)
+    except ValueError:
+        return f"{len(data)} graphs, {equal} times the same numbers Phi compared, {entries} entries"
+    raise AssertionError("a wrong response was accepted")
+
+
+def _distances(run, x):
+    """The distances of a vertex found by leaf peeling to the boundary, in the graph found."""
+    found = run.solutions[0].found
+    return found.distance.get(found.state.names[x])
+
+
 def test_random_accessible():
     for seed in range(12):
         run = reconstruct(from_graph(load_edges(random_graph(5, 5, 3, 4, seed))))
@@ -229,7 +281,7 @@ def test_enumeration(boundary, interior):
 def main():
     full = "--full" in sys.argv[1:]
     tests = [(test_lengths, ()), (test_random_generator, ()), (test_random_simple, ()), (test_examples, ()), (test_response_only, ()), (test_random_accessible, ()),
-             (test_hidden, ()), (test_completeness, ()), (test_details, ())]
+             (test_hidden, ()), (test_completeness, ()), (test_details, ()), (test_peeling, ())]
     tests += [(test_enumeration, key) for key in TABLE if full or key == (1, 2)]
     for test, arguments in tests:
         started = time.time()

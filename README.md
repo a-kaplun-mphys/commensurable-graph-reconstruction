@@ -45,6 +45,22 @@ for every layer: 3.1 is the choice 1 of the layer 2 after the choice 3 of the la
 Only different partial graphs are numbered; a repetition refers to the number of the one it repeats. The vertices of the layer j are
 yj.1, yj.2, …, for example y2.1.
 
+### Second method: leaf peeling
+
+As an option, the part of the graph near the boundary is found by the *leaf peeling* of S. Avdonin and P. Kurasov (Inverse problems for quantum trees,
+Inverse Problems and Imaging 2 (2008), 1–21; P. Kurasov, Spectral Geometry of Graphs, Ch. 20) instead of Steps 1 and 2. For lengths which are multiples of h
+the data are a matrix of power series in the delay z by the time h, so the method becomes exact algebra:
+
+1. The reflections at the boundary are taken out of the response. The first returns show the boundary edges: their lengths, the valences of
+   their ends, and which of them have a common end.
+2. A *sheaf*, i.e. a vertex all of whose edges except one are boundary edges, is removed, and the data are recalculated for the smaller graph. This is
+   repeated. A tree is found completely.
+3. If there are cycles, the peeling stops at the *core* (in the pictures: red bars across the edges, the peeled part green, the rest blue). The recalculated data give the numbers F(k) of its unknown part, and Steps 3 and 4 go on from them.
+
+The peeled part is the same for all the graphs with the given response, so both methods give the same set of graphs; the tests compare them. They are of
+similar speed: peeling is faster if there are few boundary vertices and slower if there are many (about 20). The formulas are in the head of
+`commensurable/peeling.py`. The vertex space is then computed only if graphs have to be compared with its help.
+
 ### What is guaranteed
 
 * Every graph found has the given response (Theorem 1). The program also checks this by computing the response
@@ -62,7 +78,9 @@ yj.1, yj.2, …, for example y2.1.
 
 * **Setup**: examples, random graphs of any size (loops and multiple edges can be allowed or forbidden), the list of
   edges (two vertex names and a length; loops and parallel edges are allowed; vertices of valence one are the
-  boundary). Lengths: `2`, `0.7`, `5/3`, `3*sqrt(2)`; their ratios must be rational. **Reconstruct** (F5) finds one graph, **Find all graphs** all of them; **Stop** (Esc); time limit.
+  boundary). Lengths: `2`, `0.7`, `5/3`, `3*sqrt(2)`; their ratios must be rational.
+  **Method**: the vertex space or leaf peeling. **Reconstruct** (F5) finds one graph, **Find all graphs** all of
+  them; **Stop** (Esc); time limit.
 * **Given graph**: the picture; vertices can be dragged. Hidden vertices are orange.
 * **Procedure**: the graph found so far, step by step (◀ ▶, slider, Play). Orange: found in this step; green: found before;
   dashed: open edges. On the right: what was computed in the step, the numbers F(k), and the table of
@@ -90,8 +108,9 @@ python main.py                                       # the window
 python -m commensurable.procedure graph.json         # report on stdout
 python -m commensurable.procedure graph.json --all   # all the graphs with this response
 python -m commensurable.procedure graph.json --all --details      # with the detailed record of every step
+python -m commensurable.procedure graph.json --method peeling     # leaf peeling instead of Steps 1 and 2
 python -m commensurable.procedure --example "main example of the article (Figure 1)"
-python -m commensurable.tests                        # tests (about 10 s); --full: also the enumerations of the article
+python -m commensurable.tests                        # tests (about 15 s); --full: also the enumerations of the article
 ```
 
 From other programs:
@@ -133,6 +152,7 @@ every time h, 2h, … up to 2|Ω| + h at least (**File → Save response** write
 | `commensurable/exact.py` | exact numbers with square roots (for lengths like √2, 3√2) |
 | `commensurable/space.py` | the space of the vertices from the pulses, eikonal coordinates |
 | `commensurable/solver.py` | the procedure, Steps 1–4, with a record of every step |
+| `commensurable/peeling.py` | the second method, leaf peeling |
 | `commensurable/layers.py` | the search in layers (Step 4) |
 | `commensurable/procedure.py` | one run, comparison and checks, report, command line |
 | `commensurable/details.py` | the detailed record: used, computed, found, checked |

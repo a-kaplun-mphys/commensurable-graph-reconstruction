@@ -1,6 +1,6 @@
 """The detailed record of a run: for every step what is used, what is computed, what is found and what is checked.
 
-``Details(run).items()`` is a tree of items. The texts and the children of an item are made only when they are asked for, so
+``details_of(run).items()`` is a tree of items. The texts and the children of an item are made only when they are asked for, so
 the record costs nothing until it is looked at, and it can be opened while the search is still running. All the numbers are those
 of the run; the lines marked as checks are evaluated when the item is shown.
 
@@ -10,6 +10,8 @@ of the run; the lines marked as checks are evaluated when the item is shown.
     Step 3   the numbers Phi and F; every edge which is subtracted; the result
     Step 4   the tree of all the choices of the layers, with the reasons why they are rejected
     Results  the checks of every graph found
+
+If the leaves are peeled off (``peeling.py``), Steps 1 and 2 are replaced by the boundary edges, the sheaves and the core.
 
 The numbers of formulas and statements are those of the article.
 """
@@ -144,25 +146,33 @@ class Details:
 
     # -- the tree -------------------------------------------------------------------
     def items(self):
-        run, record = self.run, self.run.record
         out = [Item("Data: the boundary response", self._data)]
+        first, ready = self._first_items()
+        return out + first + (self._later_items() if ready else [])
+
+    def _failure(self):
+        record = self.run.record
+        return Item("The data are not those of a Kirchhoff graph", lambda page: page.check(False, record.failure), status="bad")
+
+    def _first_items(self):
+        """The first part of the method; is it finished?"""
+        run, record, state, out = self.run, self.run.record, self.run.record.state, []
         if run.space is None:
-            return out
-        state = record.state
+            return out, False
         out.append(Item("Step 1: the space and the first vertices", self._step1, self._step1_items, key="R1"))
         if state is None:
-            if record.failure:
-                out.append(Item("The data are not those of a Kirchhoff graph", lambda page: page.check(False, record.failure),
-                                status="bad"))
-            return out
+            return out + ([self._failure()] if record.failure else []), False
         passed = [s for s in state.steps if s.kind == "P"]
         out.append(Item("Step 2: passing along the edges", self._step2, self._step2_items if passed else None, key="P",
                         result=f"{count_text(len(state.v) - state.steps[0].vertices, 'vertex', 'vertices')} found" if passed else
                         "nothing to do"))
         if record.failure:
-            out.append(Item("The data are not those of a Kirchhoff graph", lambda page: page.check(False, record.failure),
-                            status="bad"))
-            return out
+            return out + [self._failure()], False
+        return out, True
+
+    def _later_items(self):
+        """Steps 3 and 4 and the results."""
+        run, record, out = self.run, self.run.record, []
         if record.pulses is not None:
             result = next((e for e in record.closing if e[0] == "result"), None)
             good = result is not None and result[1] is not None
@@ -432,15 +442,19 @@ class Details:
                   "orthogonal complement of the vectors of the found vertices (5.2).")
         for x in record.active[:self.most]:
             page.computed(f"z({state.names[x]}) = {self._vector(state.z[x])};  o({state.names[x]}) = {text(state.op[x])}.")
-        page.computed("Φ_vw(k) = ⟨A_X^k z_v, z_w⟩, the sum over the walks from v to w with k+1 points in the unknown part:")
-        count = min(len(values), 2 * state.S.N + 2)
-        self._series(page, COMPUTED, "k", [(n, lambda k, p=p: values[k][p[0]][p[1]]) for p, n in self._pairs("Φ")], 0, count)
-        page.computed("F_vw(k) = 2^(k+1) Φ_vw(k):")
-        self._series(page, COMPUTED, "k", [(n, lambda k, p=p: values[k][p[0]][p[1]] * 2 ** (k + 1)) for p, n in self._pairs("F")], 0, count)
+        self._phi_tables(page)
         left = state.left
         page.found(f"The sum of the valences of the vertices which are not found: ‖1‖² − Σ ν_v = {text(state.S.uu)} − "
                    f"{text(state.S.uu - left)} = {text(left)}.")
         page.check(all(values[0][a][a] > 0 for a in range(len(record.active))), "Φ_vv(0) = ‖z_v‖² > 0 for every open vertex.")
+
+    def _phi_tables(self, page):
+        values = self.run.record.pulses.values
+        page.computed("Φ_vw(k) = ⟨A_X^k z_v, z_w⟩, the sum over the walks from v to w with k+1 points in the unknown part:")
+        count = min(len(values), self.run.record.count)
+        self._series(page, COMPUTED, "k", [(n, lambda k, p=p: values[k][p[0]][p[1]]) for p, n in self._pairs("Φ")], 0, count)
+        page.computed("F_vw(k) = 2^(k+1) Φ_vw(k):")
+        self._series(page, COMPUTED, "k", [(n, lambda k, p=p: values[k][p[0]][p[1]] * 2 ** (k + 1)) for p, n in self._pairs("F")], 0, count)
 
     def _numbers(self, values):
         return "(" + self._cut([text(e) for e in values], most=self.most and 2 * self.most) + ")"
@@ -452,7 +466,7 @@ class Details:
             self._closing_result(page, event)
             return
         values, active = record.pulses.values, record.active
-        count = 2 * state.S.N + 2
+        count = record.count
         given = lambda x, y: [values[k][active.index(x)][active.index(y)] * 2 ** (k + 1) for k in range(count)]
         earlier = record.closing[:number]
         if event[0] == "edge":
@@ -501,7 +515,7 @@ class Details:
             return
         page.found("The last edges: " + self._cut((f"{'' if n == 1 else f'{n} × '}{state.names[x]}–{state.names[y]}, length {L(length)}"
                                                  for x, y, length, n in found), "; ", most=40) + ".")
-        page.check(True, f"All the numbers F(k), k < 2N+2 = {2 * state.S.N + 2}, are explained by these edges, and no open edges remain.")
+        page.check(True, f"All the numbers F(k), k < {self.run.record.count}, are explained by these edges, and no open edges remain.")
         page.check(True, f"The sum of the valences of the points on them is {text(state.left)}, as it must be.")
 
     # -- Step 4 -----------------------------------------------------------------------
@@ -837,24 +851,28 @@ class Details:
         from .procedure import RELATION, edges_text
         run, p = self.run, s.picture
         page.used("The given pulses" + (" and, only for the comparison, the given graph." if run.edges is not None else "."))
-        page.computed(f"The response of the graph found, by the direct computation of the waves on it: {len(run.pulses)} pulses for every pair.",
-                      f"The vectors a_v of all its {p.size} vertices (with the points at the multiples of h); {p.distinct} of them are different, "
-                      f"the dimension of the space is {run.space.N}.")
-        if p.groups:
+        page.computed(f"The response of the graph found, by the direct computation of the waves on it: {len(run.pulses)} pulses for every pair.")
+        if p is not None:
+            page.computed(f"The vectors a_v of all its {p.size} vertices (with the points at the multiples of h); {p.distinct} of them are different, "
+                          f"the dimension of the space is {run.space.N}.")
+        if p is not None and p.groups:
             page.computed("Points with equal vectors, which can be glued (Proposition 8): " + self._cut(
                 "{" + ", ".join(self._point(s, v) for v in group) + "}" for group in p.groups) + ".")
         page.found("Edges: " + edges_text(run, s.found.edges) + ".",
                    "Valences: " + self._cut(f"{v}: {s.found.valence[v]}" for v in s.found.distance) + ".",
-                   "The reduced graph (all such points glued): " + self._reduced(p.reduced) + ".", RELATION[s.relation])
+                   *(["The reduced graph (all such points glued): " + self._reduced(p.reduced) + "."] if p is not None else []),
+                   RELATION[s.relation])
         if s.isometry:
             moved = [(v, w) for v, w in s.isometry.items() if v not in run.boundary]
             page.found("The isometry: " + self._cut(f"{v} → {w}" for v, w in moved) + ".")
         for check in s.checks:
             page.check(check.passed, check.text + ".")
-        for text_ in ((f"Every vertex is visible from the boundary: the {p.size} vectors are different and span H." if p.visible else
-                       f"Not a check of the result: the graph is {'visible only after gluing' if p.visible_after_gluing else 'not visible from the boundary'}. "
-                       "The method does not need this."),):
-            page.found(text_)
+        if p is None:
+            page.found("The vertex space was not computed: the leaf peeling does not need it, and there was nothing to compare with its help.")
+            return
+        page.found(f"Every vertex is visible from the boundary: the {p.size} vectors are different and span H." if p.visible else
+                   f"Not a check of the result: the graph is {'visible only after gluing' if p.visible_after_gluing else 'not visible from the boundary'}. "
+                   "The method does not need this.")
 
     @staticmethod
     def _point(s, v):
@@ -874,11 +892,9 @@ class Details:
         steps = solution.found.steps
         step = steps[number]
         top = {item.key: item for item in self.items() if isinstance(item.key, str)}
-        if step.kind == "R1":
-            return top["R1"].children()
-        if step.kind == "P":
-            item = next(i for i in top["P"].children() if i.key == ("P", number))
-            return item.children() if item.has_children else [item]
+        out = self._of_first_steps(step, number, top)
+        if out is not None:
+            return out + self._final_checks(solution, number)
         out = []
         if step.kind in ("C", "C?"):
             out = list(top["C"].children())
@@ -894,10 +910,224 @@ class Details:
                 if first <= chosen.layer <= step.layer:
                     out.append(Item(f"Layer {chosen.layer}, choice {leaf.graph.number}: {self._short(chosen, leaf)}",
                                     lambda page, c=chosen, e=leaf: self._choice(page, c, e), node=leaf))
-        if number == len(steps) - 1:
-            k = next(k for k, s in enumerate(self.run.solutions) if s is solution)
-            out.append(Item("The final checks", lambda page, s=self.run.solutions[k]: self._result(page, s)))
-        return out
+        return out + self._final_checks(solution, number)
+
+    def _final_checks(self, solution, number):
+        if number < len(solution.found.steps) - 1:
+            return []
+        return [Item("The final checks", lambda page: self._result(page, solution))]
+
+    @staticmethod
+    def _of_first_steps(step, number, top):
+        """The items of a step before Step 3, or None."""
+        if step.kind == "R1":
+            return list(top["R1"].children())
+        if step.kind == "P":
+            item = next(i for i in top["P"].children() if i.key == ("P", number))
+            return list(item.children()) if item.has_children else [item]
+        return None
+
+
+class PeelingDetails(Details):
+    """The record of the leaf peeling; Steps 3 and 4 are those of the article."""
+
+    def _first_items(self):
+        record, state, out = self.run.record, self.run.record.state, []
+        log = record.peeling
+        if log is None or not log.first:
+            return out, False
+        out.append(Item("Leaves: the boundary edges", self._leaves, self._leaf_items if state else None, key="S",
+                        result=count_text(len(log.leaves), "edge")))
+        if state is None:
+            return out + ([self._failure()] if record.failure else []), False
+        out.append(Item("Peeling of the sheaves", self._sheaves, self._sheaf_items if log.sheaves else None, key="Q",
+                        result=count_text(len(log.sheaves), "sheaf", "sheaves") if log.sheaves else "nothing to do"))
+        if log.core is not None:
+            out.append(Item("The core: the peeling ends", self._core, key="K",
+                            result=count_text(len(log.core["contact"]), "vertex", "vertices") + " reached"))
+        if record.failure:
+            return out + [self._failure()], False
+        return out, log.core is not None or not any(state.op)
+
+    @staticmethod
+    def _of_first_steps(step, number, top):
+        if step.kind == "S":
+            return [top["S"]] + top["S"].children()
+        if step.kind == "Q":
+            return [top["Q"].children()[number - 1]]
+        return [top["K"]] if step.kind == "K" else None
+
+    def _poly(self, p, order=None):
+        """The first terms of a power series."""
+        terms = []
+        for k, e in enumerate(p.coeffs()):
+            if e != 0:
+                power = "" if k == 0 else "z" if k == 1 else f"z^{k}"
+                terms.append(text(e) if k == 0 else ("" if e == 1 else "-" if e == -1 else f"{text(e)} ") + power)
+        shown = terms if self.most is None else terms[:self.most // 2]
+        out = " + ".join(shown).replace("+ -", "− ") or "0"
+        return out + (" + …" if len(shown) < len(terms) or order else "")
+
+    # -- the boundary edges --------------------------------------------------------------
+    def _leaves(self, page):
+        log = self.run.record.peeling
+        page.used("The pulses M_j.")
+        page.computed("The scattering matrix S, and its first terms at every boundary vertex and between every two of them.")
+        state = self.run.record.state
+        if state is not None:
+            for x in sorted({leaf.vertex for leaf in log.leaves}):
+                at = [leaf for leaf in log.leaves if leaf.vertex == x]
+                page.found(f"{state.names[x]}: valence {text(state.nu[x])}, end of the boundary edges " + self._cut(
+                    f"{leaf.name} (length {self.run.measure(leaf.length)})" for leaf in at) + ".")
+
+    def _leaf_items(self):
+        yield Item("The scattering matrix", self._matrix_page)
+        for leaf in self.run.record.peeling.leaves:
+            yield Item(f"The boundary edge at {leaf.name}", lambda page, e=leaf: self._leaf(page, e),
+                       result=f"length {self.run.measure(leaf.length)}")
+
+    def _matrix_page(self, page):
+        log, names = self.run.record.peeling, self.run.boundary
+        size = range(len(names))
+        page.used("The pulses M_j as a matrix of power series, B(z) = Σ M_j z^(j+1); z^n is the delay by the time nh. In B the waves are reflected at "
+                  "the boundary with the amplitude −1 (Dirichlet conditions).")
+        page.computed("S = B (I − B)⁻¹: the waves which come back to γ' from γ if they leave the graph freely at the boundary. The coefficients of z^n:")
+        columns = [(f"S({names[a]},{names[b]})", lambda n, a=a, b=b: log.first[a, b][n]) for a in size for b in size if a <= b]
+        self._series(page, COMPUTED, "n", columns, 0, log.order)
+        order = log.order
+        B = [[to_poly([0] + [row[a, b] for row in self.run.pulses]) for b in names] for a in names]
+        good = all((log.first[0, b] - B[0][b] - sum((B[0][k].mul_low(log.first[k, b], order) for k in size), to_poly([0]))).truncate(order) == 0
+                   for b in size)
+        page.found(f"S is known up to z^{order - 1}. {'All its' if len(names) > 1 else 'Its'} entries begin with the first arrivals.")
+        page.check(good, f"S = B + B S, tested for the row of {names[0]}.")
+        page.check(all(log.first[a, b] == log.first[b, a] for a in size for b in size), "S is symmetric.")
+
+    def _leaf(self, page, leaf):
+        log, state, L = self.run.record.peeling, self.run.record.state, self.run.measure
+        i, x, n = leaf.place, leaf.vertex, leaf.length
+        nu, name = state.nu[x], state.names[x]
+        own = log.first[i, i]
+        page.used(f"S({leaf.name},{leaf.name}) = {self._poly(own, True)} and the first terms of S({leaf.name}, ·).")
+        page.computed(f"The wave goes to the end of the edge and back; the end of valence ν reflects it with the amplitude 2/ν − 1. The first term is "
+                      f"{text(own[2 * n])} z^{2 * n}, so 2ℓ = {2 * n} and ν = 2/(1 + ({text(own[2 * n])})) = {text(nu)}.")
+        common = []
+        for other in log.leaves:
+            if other is not leaf:
+                value = log.first[i, other.place][n + other.length]
+                if value != 0:
+                    common.append(other.name)
+                    page.computed(f"S({leaf.name},{other.name}) has the term {text(value)} z^{n + other.length} at the sum of the two lengths, {n} + "
+                                  f"{other.length}: the two edges have a common end.")
+        page.found(f"The edge {leaf.name}–{name} has the length {L(n)}; {name} has the valence {text(nu)}"
+                   + (f"; {', '.join(common)} end{'s' if len(common) == 1 else ''} at {name}, too." if common else "."))
+        page.check(all(own[k] == 0 for k in range(2 * n)), f"Nothing comes back before the time {L(2 * n)}.")
+        page.check(nu.q == 1 and nu >= 3, f"ν = {text(nu)} is an integer ≥ 3.")
+        for other in log.leaves:
+            if other.name in common:
+                page.check(log.first[i, other.place][n + other.length] == 2 / nu, f"The amplitude between {leaf.name} and {other.name} is 2/ν = {text(2 / nu)}.")
+
+    # -- the sheaves ----------------------------------------------------------------------
+    def _sheaves(self, page):
+        log, state = self.run.record.peeling, self.run.record.state
+        page.used("The found vertices with the numbers of their edges which are not found, and the scattering matrix.")
+        page.computed("A sheaf is a vertex all of whose edges except one are boundary edges. It is removed; the vertex becomes a boundary vertex of the "
+                      "smaller graph, and the scattering matrix is recalculated for the smaller graph. Its first terms show the new boundary edge.")
+        page.found("Sheaves removed: " + (self._cut((state.names[e.vertex] for e in log.sheaves), most=40) if log.sheaves else "none") + ".")
+        if log.core is None:
+            page.found("There are no open edges left: the graph is a tree, and it is found completely." if not any(state.op) else
+                       "The method is not finished.")
+        else:
+            page.check(all(o > 1 for o in log.core["open"]), "Every vertex reached has at least two edges which are not found: there is no sheaf any more.")
+
+    def _sheaf_items(self):
+        state = self.run.record.state
+        for k, sheaf in enumerate(self.run.record.peeling.sheaves, 1):
+            yield Item(f"Sheaf {k}, at {state.names[sheaf.vertex]}", lambda page, e=sheaf: self._sheaf(page, e), key=("Q", k),
+                       result=f"edge to {state.names[sheaf.leaf.vertex]}")
+
+    def _sheaf(self, page, sheaf):
+        state, L = self.run.record.state, self.run.measure
+        x, nu, new = state.names[sheaf.vertex], state.nu[sheaf.vertex], sheaf.leaf
+        end, n = state.names[new.vertex], new.length
+        q, best = nu / 2 - 1, min(sheaf.leaves, key=lambda e: e.length)
+        page.used(f"The vertex {x} of valence {text(nu)} with the boundary edges " + self._cut(
+            f"{e.name} (length {L(e.length)})" for e in sheaf.leaves) + ": only one edge is not found.",
+            "The scattering matrix S before this step.")
+        page.computed(f"The wave at {x} caused by a pulse coming along {best.name}: u = 1 + z^(−{2 * best.length}) S({best.name},{best.name}) = "
+                      f"{self._poly(sheaf.wave, True)}.",
+                      f"q = ν/2 − 1 = {text(q)}, D = 1/(1 − q u) = {self._poly(sheaf.factor, True)}.",
+                      f"The scattering matrix of the smaller graph: S({x},{x}) = ((q + 1) u − 1) D = {self._poly(sheaf.row[new], True)}.")
+        if sheaf.others:
+            page.computed(f"S({x},o) = z^(−{best.length}) S({best.name},o) D for the other boundary vertices o; to S(o,o') the product q c_o c_o' D is added, "
+                          f"c_o = z^(−{best.length}) S({best.name},o).")
+            page.table(COMPUTED, self._cut_lines([f"S({x},{o.name}) = {self._poly(sheaf.row[o], True)}" for o in sheaf.others]))
+        value, common = sheaf.row[new][2 * n], [o for o in sheaf.others if o.vertex == new.vertex and sheaf.row[o][n + o.length] != 0]
+        page.found(f"The first return at {x} is {text(value)} z^{2 * n}: the edge has the length {L(n)}, its end has the valence "
+                   f"2/(1 + ({text(value)})) = {text(state.nu[new.vertex])}.",
+                   f"The edge {x}–{end}: " + (f"the first arrivals show that {self._cut(o.name for o in common)} end{'s' if len(common) == 1 else ''} "
+                                             f"at the same vertex, {end}." if common else f"{end} is a new vertex."))
+        page.check(sheaf.equal, f"All the boundary edges at {x} give the same wave u.")
+        page.check(sheaf.wave[0] == 2 / nu, f"u(0) = 2/ν = {text(2 / nu)}.")
+        page.check(all(sheaf.row[new][k] == 0 for k in range(2 * n)), f"Nothing comes back to {x} before the time {L(2 * n)}.")
+        if common:
+            page.check(all(sheaf.row[o][n + o.length] == 2 / state.nu[new.vertex] for o in common),
+                       f"The first arrivals have the amplitude 2/ν = {text(2 / state.nu[new.vertex])}.")
+
+    # -- the core -------------------------------------------------------------------------
+    def _core(self, page):
+        core, state, L = self.run.record.peeling.core, self.run.record.state, self.run.measure
+        names, chosen = [state.names[x] for x in core["contact"]], core["leaves"]
+        size = range(len(names))
+        page.used("The vertices reached, with one boundary edge of the present graph at each of them: " + self._cut(
+            f"{v} ({leaf.name}, length {L(leaf.length)}, open edges {text(o)})" for v, leaf, o in zip(names, chosen, core["open"])) + ".",
+            "The last scattering matrix S.")
+        page.computed("The waves at these vertices: W_vw = δ_vw + z^(−ℓ_v−ℓ_w) S. The coefficients of z^n:")
+        columns = lambda name, M: [(f"{name}({names[a]},{names[b]})", lambda n, a=a, b=b: M[a][b][n]) for a in size for b in size if a <= b]
+        self._series(page, COMPUTED, "n", columns("W", core["waves"]), 0, core["order"])
+        page.computed("T = z⁻¹(1 − z²)(diag(ν/2) − W⁻¹) + z diag(o): the part of the graph which is not found, with fixed values at these vertices:")
+        self._series(page, COMPUTED, "n", columns("T", core["T"]), 0, core["order"] - 1)
+        page.computed("T(0) is the number of the edges of length h between v and w (for v = w: of the ends of loops), and T − T(0) = Σ F_vw(k) (z/(1+z²))^(k+1). "
+                      "So the numbers F of Step 3 are found: F(k) = Σ n/(k+1)·C(k+1, (k+1−n)/2)·T_n.")
+        direct = [(f"loop at {state.names[x]}" if x == y else f"{state.names[x]}–{state.names[y]}") + (f" × {n}" if n > 1 else "")
+                  for (x, y), m in core["direct"].items() for n in (m // 2 if x == y else m,)]
+        page.found("Leaf peeling ends here: the core with the cycles is left. The red bars in the picture show where it stops: at "
+                   + self._cut(f"{v} ({text(o)} open edges)" for v, o in zip(names, core["open"])) + ".",
+                   f"Found by leaf peeling: the length {L(core['found'])} of {L(core['whole'])}." if "found" in core else "",
+                   f"Edges of length {L(1)} between the vertices reached: " + (self._cut(direct, most=40) if direct else "none") + ".")
+        page.lines[FOUND] = [(kind, line) for kind, line in page.lines[FOUND] if line]
+        if core["rank"]:
+            page.computed("The sum of the valences in the unknown part X is ‖1_X‖² = ⟨(I − A_X)⁻² z, z⟩, z = Σ z_v; it follows from the numbers "
+                          f"t(k) = Σ_vw Φ_vw(k) = ⟨A_X^k z, z⟩. They come from a space of the dimension {core['rank']}.")
+            page.found(f"The sum of the valences of the points which are not found is {text(core['left'])}.")
+            page.check(core["left"].q == 1, "It is an integer.")
+        page.check(all(core["waves"][a][a][0] == 2 / state.nu[x] for a, x in enumerate(core["contact"])), "W(0) = diag(2/ν).")
+        page.check(all(core["T"][a][b][0].q == 1 and core["T"][a][b][0] >= 0 for a in size for b in size),
+                   "The numbers T(0) are nonnegative integers.")
+
+    def _phi(self, page):
+        record, state = self.run.record, self.run.record.state
+        page.used("The numbers F computed for the core, see the entry before.", "Open edges: " + self._cut(
+            f"{state.names[x]}: {text(state.op[x])}" for x in record.active) + ".")
+        self._phi_tables(page)
+        page.found(f"The sum of the valences of the vertices which are not found: {text(state.left)}.")
+        page.check(all(record.pulses.values[0][a][a] > 0 for a in range(len(record.active))), "Φ_vv(0) > 0 for every open vertex.")
+
+    def _all_found(self, page):
+        page.used("The numbers of the open edges.")
+        page.found("There are no open edges: " + ("the graph is a tree, found by the leaf peeling alone." if self.run.record.peeling.core is None else
+                                                  "the edges between the vertices reached complete the graph."))
+        page.check(not any(self.run.record.state.op), "All the numbers of the open edges are 0.")
+
+
+def details_of(run, most=12):
+    """The record of the method used."""
+    return (PeelingDetails if run.method == "peeling" else Details)(run, most)
+
+
+def to_poly(values):
+    from flint import fmpq_poly
+    from .space import to_flint
+    return fmpq_poly([to_flint(e) for e in values])
 
 
 # ---------------------------------------------------------------------- the whole record as a text
@@ -906,7 +1136,7 @@ MARKS = {"ok": "[ok]   ", "bad": "[no]   "}
 
 def details_text(run, choices=2000):
     """The whole record; at most ``choices`` entries of Step 4 are written out."""
-    details = Details(run, None)
+    details = details_of(run, None)
     lines, left = [], [choices]
 
     def write(item, depth):

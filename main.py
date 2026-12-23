@@ -24,6 +24,10 @@ def self_check():
         raise RuntimeError("the example was not reconstructed")
     if "This is the graph 1" not in details_text(run):
         raise RuntimeError("the detailed record is not complete")
+    tree = from_graph(load_edges(EXAMPLES["tree"]))
+    tree.method = "peeling"
+    if not reconstruct(tree, wanted=None).complete or tree.solutions[0].relation != "isometric":
+        raise RuntimeError("the leaf peeling does not work")
 
 
 def main(arguments):
