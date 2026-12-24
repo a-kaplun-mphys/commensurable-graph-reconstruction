@@ -1,10 +1,10 @@
 """The procedure of the article (Section 5), Steps 1-4, with a record of every step.
 
-Input: a VertexSpace, i.e. only the pulses of the response. ``solve`` yields the Kirchhoff graphs with the given response
+Input: a VertexSpace, i.e., only the pulses of the response. ``solve`` yields the Kirchhoff graphs with the given response
 (as states); ``state.steps`` tells how each of them was found. If ``solve`` runs to its end, all of them have been found.
 
 Kinds of the records: R1 the space (Step 1), P passing along a single open edge (Step 2), C closing by edges between
-found vertices (Step 3), C? closing is not possible, L the search in layers (Step 4) for
+found vertices (Step 3), C? closing is impossible, L the search in layers (Step 4) for
 hidden vertices (``layers.py``). The records of the leaf peeling (``peeling.py``): S the boundary edges, Q a sheaf, K the core.
 """
 from dataclasses import dataclass, field
@@ -40,7 +40,7 @@ class Record:
     active: list = field(default_factory=list)      # the found vertices with open edges
     pulses: object = None     # the numbers Phi
     closing: list = field(default_factory=list)     # what was done in Step 3: ("edge", x, y, length, n, rest), ...
-    count: int = 0            # how many of the numbers F are compared in Step 3
+    last: int = 0             # the numbers F(k), k <= last, are compared in Step 3 and in the final test of Step 4
     search: object = None     # LayerSearch; its ``root`` is the record of Step 4
     order: str = "layers"     # the order of Step 4, see layers.py
     start: int = 2            # order "valence": the first bound of the valences
@@ -51,9 +51,8 @@ class Record:
 class Statistics:
     passed: int = 0           # points found in Step 2
     peeled: int = 0           # sheaves peeled off
-    closed: int = 0           # was Step 3 successful
     partial: int = 0          # partial graphs continued in Step 4
-    repeated: int = 0         # isomorphic to a partial graph considered before
+    repeated: int = 0         # differs from a partial graph considered before only by a relabeling
     rejected: int = 0         # contradict the pulses
 
 
@@ -240,12 +239,11 @@ def close(state, active, F, log=None):
                 continue
             n, length = f[k], k + 2
             if n.q != 1 or n < 0:
-                return None, (f"the waves from {names[x]} and {names[y]} meet along a connection of length "
-                              f"{measure(length)} with the amplitude {text(n)}, which is not an integer: there is a "
-                              f"hidden vertex between them"), (x, y, length)
+                return None, (f"the first number F({names[x]},{names[y]}) which the edges found do not explain is {text(n)}, at k = {k}. An edge of length "
+                              f"{measure(length)} would give a positive integer, so there is a hidden vertex between {names[x]} and {names[y]}"), (x, y, length)
             if n > min(free[x], free[y]):
-                return None, (f"{text(n)} edges of length {measure(length)} between {names[x]} and {names[y]} would be "
-                              f"needed, more than the open edges"), (x, y, length)
+                return None, (f"{text(n)} edges of length {measure(length)} between {names[x]} and {names[y]} would be needed, more than there are open edges, so "
+                              f"there is a hidden vertex between them"), (x, y, length)
             walks = _path_walks(length, count)[1]
             for j in range(count):
                 f[j] -= n * walks[j]
@@ -262,7 +260,7 @@ def close(state, active, F, log=None):
                     f[j] -= n * walks[j]
         ends = free[x]
         note("echo", x, f[:], ends)
-        bad = (None, f"the echoes at {names[x]} cannot be explained by edges between the found vertices only", (x, x, 0))
+        bad = (None, f"the numbers F({names[x]},{names[x]}), the pulses which return to {names[x]}, cannot be explained by edges between the found vertices", (x, x, 0))
         if ends < 0 or int(ends.p) % 2:
             return bad
         half, k = _path_walks(0, count)[0], 0
@@ -291,7 +289,7 @@ def close(state, active, F, log=None):
 def _start(space, measure):
     """Step 1: the vertices adjacent to the boundary."""
     state, used = State(space, measure), set()
-    lines = [f"The response gives the vertex space of dimension N = {space.N} with the operator A (random walk).",
+    lines = [f"The response gives the space ℋ_Γ of dimension N = {space.N} with the operator A (random walk).",
              f"The function 1 has ‖1‖² = {text(space.uu)} = 2|Ω|/h − |Γ|, so the total length is |Ω| = {measure(int(space.steps.p))}."]
     for g, name in enumerate(space.boundary):
         if g in used:
@@ -339,7 +337,7 @@ def _pass(state, stats):
     else:
         title = f"New vertex {name}: edge from {source} of length {L(length)}"
         if length > 1:
-            lines.append(f"The edge is followed through {length - 1} points of valence 2.")
+            lines.append(f"The edge is followed through {length - 1} point{'s' if length > 2 else ''} of valence 2.")
         lines.append(state.describe(current))
         if joined:
             lines.append(f"{name} is also joined directly to {', '.join(joined)}.")
@@ -449,15 +447,15 @@ def solve(space, measure=str, control=None, stats=None, record=None):
         record.failure = "there are open edges, but the sum of the valences of the found vertices is already the whole one"
         return
     control.check(f"Step 3: {len(state.v)} vertices found, {len(active)} with open edges")
-    yield from continue_from(state, active, _Pulses(state, active, control.check), 2 * space.N + 2,
-                             space.N + int(state.left.p) // 2 + 2, control, stats, record)
+    # the vectors A_X^k z_v span the space P_X H of the dimension N - |Y|, so the numbers with k <= 2(N - |Y|) are enough (Lemma 6.2)
+    yield from continue_from(state, active, _Pulses(state, active, control.check), 2 * (space.N - len(state.v)), control, stats, record)
 
 
-def continue_from(state, active, pulses, count, last, control, stats, record):
-    """Steps 3 and 4: ``count`` numbers F are compared in Step 3, those up to ``last`` in Step 4."""
+def continue_from(state, active, pulses, last, control, stats, record):
+    """Steps 3 and 4. A graph has the given response if its numbers F(k), k <= ``last``, are equal to the given ones."""
     measure = state.measure
-    record.active, record.pulses, record.count = active, pulses, count
-    F = pulses.passage_numbers(count)
+    record.active, record.pulses, record.last = active, pulses, last
+    F = pulses.passage_numbers(last + 1)
     found, why, pair = close(state, active, F, record.closing)
     record.closing.append(("result", found, why))
     chosen = {pair: f for pair, f in F.items() if pair[0] != pair[1]} or F
@@ -466,7 +464,6 @@ def continue_from(state, active, pulses, count, last, control, stats, record):
     if found is not None:
         state = state.copy()
         state.closing = found
-        stats.closed += 1
         names = state.names
         lines = ["All the numbers F(k), the pulses through the unknown part, are explained by edges between the "
                  "found vertices."]
@@ -479,6 +476,6 @@ def continue_from(state, active, pulses, count, last, control, stats, record):
     state = before.copy()
     if found is None:
         contact = pair if pair and pair[2] else ()
-        state.record("C?", "Comparing the waves: closing is not possible", [f"{why[0].upper()}{why[1:]}."], times=True,
+        state.record("C?", "Closing is impossible: there are hidden vertices", [f"{why[0].upper()}{why[1:]}."], times=True,
                      table=table, contact=contact)
     yield from hidden_graphs(state, active, pulses, last, control, stats, record)

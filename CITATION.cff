@@ -1,14 +1,25 @@
 cff-version: 1.2.0
 message: "If you use this software, please cite the article and the software."
+type: software
 title: "Commensurable Graph Reconstruction"
-version: 2.9.0
-date-released: 2026-12-23
+abstract: >-
+  Finds a metric graph with commensurable edge lengths from its boundary response,
+  step by step and in exact arithmetic, and all other graphs with the same response.
+version: 3.0.0
+date-released: 2026-12-24
+license: MIT
 authors:
   - family-names: Kaplun
     given-names: Aleksandr
     affiliation: "Technion - Israel Institute of Technology"
     orcid: "https://orcid.org/0000-0003-4666-7911"
 repository-code: "https://github.com/a-kaplun-mphys/commensurable-graph-reconstruction"
+keywords:
+  - metric graphs
+  - inverse problems
+  - wave equation
+  - eikonal algebra
+  - boundary control method
 preferred-citation:
   type: unpublished
   title: "Reconstruction of Kirchhoff graphs with commensurable edge lengths from the boundary response and the eikonal algebra"

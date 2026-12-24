@@ -1,6 +1,6 @@
   |G|  p  graphs   found   no hidden   Steps 1-3  not visible  responses  one graph  one reduced  most graphs
-    1  2    1005    1005          27         391           66        482        209          468    19     slowest search 0.02 s, together 4 s
-    2  2    2422    2422        1526        1966           42       1204        792         1199     8     slowest search 0.06 s, together 15 s
-    3  2    4388    4388        3854        4182           12       2235       1845         2234     7     slowest search 0.18 s, together 35 s
-    2  3   22990   22990        1526       14362          312       4305       3370         4291     8     slowest search 0.16 s, together 120 s
-    3  3   32558   32558       16070       28902           60       6632       5937         6628     7     slowest search 0.54 s, together 230 s
+    1  2    1005    1005          27         391           66        482        209          468    19     slowest search 0.01 s, together 3 s
+    2  2    2422    2422        1526        1966           42       1204        792         1199     8     slowest search 0.01 s, together 14 s
+    3  2    4388    4388        3854        4182           12       2235       1845         2234     7     slowest search 0.01 s, together 30 s
+    2  3   22990   22990        1526       14362          312       4305       3370         4291     8     slowest search 0.01 s, together 108 s
+    3  3   32558   32558       16070       28902           60       6632       5937         6628     7     slowest search 0.01 s, together 257 s

@@ -1,23 +1,35 @@
-"""Tests: the examples of the article and its complete enumerations of small graphs (Section 8).
+"""Tests: the examples, the statements of the article which can be checked, random graphs, both methods, reports, pictures, documentation, the window.
 
-    python -m commensurable.tests            examples, random graphs, the enumeration |Gamma| = 1, p = 2
-    python -m commensurable.tests --full     all the five enumerations of the article (several minutes)
+    python -m commensurable.tests            one to two minutes
+    python -m commensurable.tests --full     also the large examples and all the five enumerations of the article (several minutes)
+    python -m commensurable.tests window     only the tests with this word in their names
 """
+import contextlib
+import io
 import itertools
+import json
+import os
 import random
+import re
 import sys
+import tempfile
 import time
+import xml.etree.ElementTree
+from collections import Counter
 from fractions import Fraction
 
 from flint import fmpq
 
-from . import graphs, native
+from . import graphs, licenses, manual, native, notation, painting, random_graphs, report, version
 from .details import Details, details_of, details_text
 from .drawing import layout
-from .examples import EXAMPLES, impossible, random_graph
-from .procedure import Run, from_graph, from_response, load_edges, reconstruct, response_to_dict
-from .solver import Control
+from .examples import BY_KEY, EXAMPLES, LIBRARY
 from .layers import LayerSearch
+from .procedure import Run, from_graph, from_response, load_edges, main as command_line, reconstruct, response_to_dict
+from .random_graphs import KINDS, NoGraph, Options, impossible, random_graph
+from .solver import Control
+
+SMALL = [e for e in LIBRARY if not e.slow and e.graphs <= 30 and sum(1 for _ in e.edges) <= 40]         # for the tests which run every example several times
 
 # |Gamma|, p: graphs, visible after gluing, not visible, found by Steps 1-3 only; all of them are found
 TABLE = {(1, 2): (1005, 939, 66, 391), (2, 2): (2422, 2380, 42, 1966), (3, 2): (4388, 4376, 12, 4182),
@@ -79,16 +91,32 @@ def check_solutions(run):
         assert first.relation == "isometric" and {s.kind for s in first.found.steps} <= {"R1", "P", "C"}, run.edges
 
 
-def test_examples():
-    numbers = {"triangle, no hidden vertices (Section 5.4)": 1, "main example of the article (Figure 1)": 1, "tree": 1}
-    for name, data in EXAMPLES.items():
-        run = reconstruct(from_graph(load_edges(data)), wanted=None)
+def is_simple(edges):
+    """No loops and no parallel edges."""
+    return all(a != b for a, b, _ in edges) and len({frozenset(e[:2]) for e in edges}) == len(edges)
+
+
+def test_examples(full=False):
+    """The number of the graphs with the response of every example, and of those without loops and parallel edges for some of them."""
+    simple = {"wheel": ["gluing"], "pair": ["different"], "fano": ["different"] * 29, "corners": ["gluing"], "utilities": ["gluing"]}
+    assert len(BY_KEY) == len(LIBRARY) == len({e.title for e in LIBRARY})
+    count = 0
+    for e in LIBRARY:
+        if e.slow and not full:
+            continue
+        run = reconstruct(from_graph(load_edges(e.data()), finer=e.finer), wanted=None)
         check_solutions(run)
-        assert run.complete and any(s.relation == "isometric" for s in run.solutions), name
-        assert len(run.solutions) == numbers.get(name, len(run.solutions)), (name, len(run.solutions))
-        if "Section 5.6" in name:
-            assert len(run.solutions) == 3
+        assert run.complete and any(s.relation == "isometric" for s in run.solutions), e.key
+        assert (len(run.solutions), len(run.families)) == (e.graphs, e.families), (e.key, len(run.solutions), len(run.families))
+        if e.key == "three":
             assert {s.relation for s in run.solutions} == {"different", "gluing", "isometric"}
+        if e.key in simple:
+            found = [s.relation for s in run.solutions if is_simple(graphs.erase_valence_two([tuple(x) for x in s.found.edges]))]
+            assert sorted(found) == sorted(simple[e.key] + ["isometric"]), (e.key, found)
+        vertices = {v for x in e.edges for v in x[:2]}
+        assert set(e.places) == vertices or not e.places and (e.secret or e.group == "Large graphs"), (e.key, vertices ^ set(e.places))
+        count += 1
+    return f"{count} of {len(LIBRARY)} examples"
 
 
 def check_details(run):
@@ -125,11 +153,11 @@ def check_details(run):
 
 
 def test_details():
-    count = sum(check_details(reconstruct(from_graph(load_edges(data)), wanted=None)) for data in EXAMPLES.values())
+    count = sum(check_details(reconstruct(from_graph(load_edges(e.data()), finer=e.finer), wanted=None)) for e in SMALL)
     for seed in range(8):
         count += check_details(reconstruct(from_graph(load_edges(random_graph(5, 2, 4, 3, seed)))))
         count += check_details(reconstruct(from_graph(load_edges(random_graph(4, 1, 5, 2, seed))), wanted=None))
-    main = reconstruct(from_graph(load_edges(EXAMPLES["main example of the article (Figure 1)"])), wanted=None)
+    main = reconstruct(from_graph(load_edges(EXAMPLES["main"])), wanted=None)
     numbered, _, _ = Details._entries(main.record.search.root)
     assert [leaf.graph.number for _, leaf in numbered] == [str(k) for k in range(1, 11)]     # the ten choices of Section 5.5
     return f"{count} entries"
@@ -159,7 +187,7 @@ def test_completeness():
 
 
 def test_response_only():
-    run = from_graph(load_edges(EXAMPLES["main example of the article (Figure 1)"]))
+    run = from_graph(load_edges(EXAMPLES["main"]))
     again = reconstruct(from_response(response_to_dict(run)))
     check_solutions(again)
     assert graphs.isometry(again.solutions[0].found.edges, run.edges) is not None
@@ -179,6 +207,86 @@ def test_random_generator():
     except ValueError:
         return
     raise AssertionError("an impossible random graph was made")
+
+
+def test_random_kinds():
+    """Random graphs of every kind have the properties asked for, and the same seed gives the same graph."""
+    source, made = random.Random(3), Counter()
+    for k in range(3000):
+        kind = source.choice([key for key in KINDS if key != "present"])
+        o = Options(kind=kind, interior=source.randint(1, 9), boundary=source.randint(1, 9), cycles=source.randint(0, 7), hidden=source.choice((-1, -1, 0, 1, 2, 3)),
+                    valence=source.choice((0, 0, 3, 4, 5)), loops=source.random() < 0.5, multiple=source.random() < 0.5, place=source.choice(list(random_graphs.PLACES)),
+                    rows=source.randint(1, 4), columns=source.randint(1, 4), shortest=1, longest=source.choice((1, 3, 60)), lengths=source.choice(list(random_graphs.LENGTHS)),
+                    leaves=source.random() < 0.3, step=source.choice(("1", "0.5", "sqrt(2)", "1/3")), seed=k)
+        if random_graphs.problem(o):
+            continue
+        try:
+            data = random_graphs.make(o)
+        except NoGraph:
+            continue
+        assert random_graphs.make(o) == data
+        edges, o = load_edges(data), random_graphs.clean(o)
+        graphs.check(edges)
+        count, boundary = graphs.valences(edges), graphs.boundary_of(edges)
+        inside = [(a, b) for a, b, _ in edges if count[a] > 1 and count[b] > 1]
+        assert all(n == 1 or n >= 3 for n in count.values()), o
+        if kind not in ("square", "hexagons"):
+            cycles = len(edges) - len(count) + 1
+            assert (len(count) - len(boundary), len(boundary)) == (o.interior, o.boundary) and (kind in ("tree", "regular") or cycles == o.cycles), o
+            assert o.hidden < 0 or not cycles or len(graphs.hidden_vertices(edges)) == o.hidden, o
+            assert not o.valence or max(count.values()) <= o.valence, o
+            assert kind != "regular" or set(count.values()) == {1, o.valence}, o
+            assert o.loops and kind != "bipartite" or all(a != b for a, b in inside), o
+            assert o.multiple or len({frozenset(e) for e in inside if e[0] != e[1]}) == sum(a != b for a, b in inside), o
+        if kind == "bipartite":
+            color, queue = {inside[0][0]: 0} if inside else {}, [inside[0][0]] if inside else []
+            for v in queue:
+                for a, b in inside:
+                    if v in (a, b):
+                        w = b if a == v else a
+                        assert color.setdefault(w, 1 - color[v]) != color[v], o
+                        queue += [w] if w not in queue else []
+        if kind == "cactus":                                      # every edge lies on at most one cycle: an inner edge less, and its other cycles are bridges
+            assert _is_cactus(inside), o
+        lengths = [e[2] / graphs.parse_length(o.step) for e in edges]
+        assert all(1 <= int(n) <= o.longest for n in lengths) and (o.lengths != "different" or o.leaves or len({str(n) for n in lengths}) == len(lengths)), o
+        made[kind] += 1
+    assert len(made) == len(KINDS) - 1 and min(made.values()) >= 12, made
+    data, trials = random_graphs.find(Options(interior=5, boundary=3, cycles=4, seed=1), "several")
+    assert len(reconstruct(from_graph(load_edges(data)), wanted=None).solutions) > 1 and trials >= 1
+    rows = [random_graphs.one_of_series(Options(interior=4, boundary=3, cycles=3, seed=k), k, 5) for k in range(1, 6)]
+    table = random_graphs.csv_text(rows).splitlines()
+    assert len(table) == 6 and dict(random_graphs.statistics(rows))["a graph was found for"] == "5"
+    return ", ".join(f"{kind} {n}" for kind, n in sorted(made.items()))
+
+
+def _is_cactus(edges):
+    """Every edge lies on at most one cycle: the numbers of independent cycles of the parts connected without bridges are at most one per block."""
+    def bridges(edges):
+        out = []
+        for k in range(len(edges)):
+            a, b = edges[k]
+            seen, queue = {a}, [a]
+            for v in queue:
+                for j, (x, y) in enumerate(edges):
+                    if j != k and v in (x, y):
+                        w = y if x == v else x
+                        if w not in seen:
+                            seen.add(w)
+                            queue.append(w)
+            if b not in seen:
+                out.append(k)
+        return out
+    rest = [e for k, e in enumerate(edges) if k not in set(bridges(edges))]
+    if not rest:
+        return True
+    for k, (a, b) in enumerate(rest):                             # without this edge all the other edges of its cycle are bridges: a cycle has as many edges as it loses
+        others = rest[:k] + rest[k + 1:]
+        lost = bridges(others)
+        ends = Counter(v for j in lost for v in others[j]) + Counter((a, b))
+        if any(n != 2 for n in ends.values()):
+            return False
+    return True
 
 
 def test_random_simple():
@@ -202,7 +310,7 @@ def test_random_simple():
 
 def test_peeling():
     """Leaf peeling and the method of the article give the same graphs and the same numbers Phi for the core."""
-    data = [(name, load_edges(edges)) for name, edges in EXAMPLES.items()]
+    data = [(e.key, load_edges(e.data())) for e in SMALL]
     for seed in range(7):
         data += [((n, seed), load_edges(random_graph(*n, seed))) for n in ((5, 2, 4, 3), (6, 8, 0, 5), (5, 5, 3, 4), (4, 1, 5, 2), (7, 6, 2, 3))]
     equal = entries = 0
@@ -249,7 +357,7 @@ def test_peeling():
 def test_orders():
     """Both orders of Step 4 give the same graphs and the same number of partial graphs. In the second one the bound of the valences
     increases, from any number at which it begins."""
-    data = [(name, load_edges(edges)) for name, edges in EXAMPLES.items()]
+    data = [(e.key, load_edges(e.data())) for e in SMALL]
     for seed in range(5):
         data += [((n, seed), load_edges(random_graph(*n, seed))) for n in ((5, 2, 4, 3), (4, 1, 5, 2), (6, 3, 5, 2), (3, 1, 6, 3))]
     entries = stopped = 0
@@ -376,6 +484,287 @@ def test_types():
     assert all(abs(x) < 100 for p in places.values() for x in p) and len(set(places.values())) == 5
 
 
+def test_step():
+    """The number of the graphs with a finer step (Section 9.2, question 4)."""
+    edges = load_edges({"edges": [{"a": "g1", "b": "x", "length": "2"}, {"a": "x", "b": "x", "length": "4"}]})
+    numbers = [len(reconstruct(from_graph(edges, finer=n), wanted=None).solutions) for n in (1, 2, 4)]
+    assert numbers == [1, 2, 8], numbers
+
+
+# ---------------------------------------------------------------------- texts, reports, pictures, documentation
+def test_notation():
+    """Names and formulas in the texts."""
+    assert notation.names("g1 – x12, Theorem 2, graph 3, v1") == "γ₁ – x₁₂, Theorem 2, graph 3, v₁"
+    assert notation.names("return at x3 is -1/3, Steps 1-3") == "return at x₃ is −1/3, Steps 1-3"
+    assert notation.pieces("M_j(γ',γ) and Φ_vw(2j−2)")[:2] == [("var", "M"), ("sub", "j")]
+    assert notation.html("F(k) = 2^(k+1)Φ(k)") == "<i>F</i>(<i>k</i>) = 2<sup>k+1</sup>Φ(<i>k</i>)"
+    assert "|Ω|</span> = 8" in notation.html("it is |Ω| = 8") and r"\nobreakdash" in notation.latex("x1–x2: 3")                       # not broken at the end of a line
+    for text, variables in (("graphs with lengths in hℕ at the time (j+1)h", "hjh"), ("(b) The edges of a graph, 0.01 s, C₁₀H₈, e.g. a tree. A star", ""), ("S. Avdonin and P. Kurasov", ""),
+                            ("the vectors c(γ), then A c(γ), A² c(γ); A is symmetric", "cAcAcA"), ("the matrix S. Its terms; x → a, y → b; K₃,₃", "SxaybK"), ("the graph's edges, h = 20 m", "h")):
+        assert "".join(piece for style, piece in notation.pieces(text) if style == "var") == variables, text
+    assert notation.latex("‖α_v‖² = 1/ν_v & 5%") == r"$\|\alpha_{v}\|^{2}$ = 1/$\nu_{v}$ \& 5\%"
+    assert "(V1)" in "".join(piece for _, piece in notation.pieces("condition (V1) of Theorem 4"))
+    texts = 0
+    for key in ("main", "three", "tree", "fano"):
+        run = reconstruct(from_graph(load_edges(EXAMPLES[key])), wanted=None)
+        for method in ("space", "peeling"):
+            other = from_graph(load_edges(EXAMPLES[key]))
+            other.method = method
+            for line in details_text(reconstruct(other, wanted=None) if method != run.method else run).splitlines():
+                tex = notation.latex(line)
+                assert "?" not in tex or "?" in line, line                                 # every sign is known
+                assert tex.count("$") % 2 == 0 and re.sub(r"\\[{}]", "", tex).count("{") == re.sub(r"\\[{}]", "", tex).count("}"), line
+                assert re.sub(r"<[^>]*>", "", notation.html(line)).strip() != "" or not line.strip()
+                texts += 1
+    return f"{texts} lines"
+
+
+def _parsed(text):
+    """The parts of a web page, read by a strict parser of XML."""
+    text = re.sub(r"<(meta|br|link|col)([^>]*?)/?>", r"<\1\2/>", re.sub(r"<!DOCTYPE[^>]*>", "", text, flags=re.I)).replace("&nbsp;", " ")
+    return xml.etree.ElementTree.fromstring(text)
+
+
+def test_reports():
+    """Every report can be written in all forms, and the forms are correct documents."""
+    sizes = 0
+    for key, method in (("main", "space"), ("three", "space"), ("three", "peeling"), ("folding", "space"), ("tree", "peeling"), ("fano", "space"), ("unknown-2", "space")):
+        e = BY_KEY[key]
+        run = from_graph(load_edges(e.data()), finer=e.finer)
+        if e.secret:
+            run = from_response(response_to_dict(run))
+        run.method = method
+        reconstruct(run, wanted=None)
+        for level in report.LEVELS:
+            document = report.build(run, level, e.title, places=None if e.secret else e.places)
+            page, tex, text = report.to_html(document), report.to_latex(document), report.to_text(document)
+            root = _parsed(page)
+            pictures = [x for x in root.iter() if x.tag.endswith("svg")]
+            assert pictures and "http" not in re.sub(r'xmlns(:\w+)?="[^"]*"|<a [^>]*>[^<]*</a>', "", page), key      # one file, nothing is loaded from the net
+            assert tex.count(r"\begin{") == tex.count(r"\end{") and tex.count(r"\begin{tikzpicture}") >= len(e.places) // 99 + 1, key
+            assert e.title in text and str(e.graphs) in text and version.__version__ in text, key
+            sizes += len(page)
+    run = from_graph(load_edges(EXAMPLES["petersen-one"]))
+    reconstruct(run, Control(lambda: len(run.solutions) >= 40), wanted=None)                 # stopped, many graphs
+    assert not run.complete and "not" in report.to_text(report.build(run, "short"))
+    return f"{sizes // 1000} kB of web pages"
+
+
+def test_pictures():
+    """All pictures of all small examples as SVG and TikZ."""
+    count = 0
+    for e in SMALL:
+        if e.secret:                                             # there is no picture of the graph
+            continue
+        run = reconstruct(from_graph(load_edges(e.data()), finer=e.finer), wanted=None)
+        places = report.Places(run, e.places)
+        kinds = {v: graphs.BOUNDARY if n == 1 else graphs.INTERIOR for v, n in graphs.valences(run.edges).items()}
+        solution = run.solutions[-1]
+        functions = [lambda s: painting.paint_given(s, run.edges, e.places, [run.measure(x[2]) for x in run.edges], kinds, graphs.hidden_vertices(run.edges), points=True),
+                     lambda s: painting.paint_compared(s, run, solution.found.edges, places[len(run.solutions) - 1], solution.picture, (0, 0, s.width, s.height)),
+                     lambda s: painting.paint_response(s, run, run.boundary[0]), lambda s: painting.paint_distances(s, run, solution),
+                     lambda s: painting.paint_scheme(s, "space", [x.kind for x in solution.found.steps], 0), lambda s: painting.paint_logo(s, 64)]
+        functions += [lambda s, k=k: painting.paint_step(s, run, solution, k, places[len(run.solutions) - 1]) for k in range(len(solution.found.steps))]
+        node = solution.found.state.node
+        while node is not None and node.graph.nu:
+            functions.append(lambda s, node=node: painting.paint_layers(s, run, node))
+            node = node.parent
+        for paint in functions:
+            for width, height in ((700, 420), (300, 220)):
+                sheet = painting.Sheet(width, height)
+                paint(sheet)
+                x0, y0, x1, y1 = part = sheet.extent()
+                assert x0 < x1 and y0 < y1 and "viewBox" in xml.etree.ElementTree.fromstring(sheet.svg(part=part)).attrib, e.key
+                xml.etree.ElementTree.fromstring(sheet.svg())
+                tikz = sheet.tikz()
+                assert tikz.count("{") == tikz.count("}") and "nan" not in tikz, e.key
+                count += 1
+    return f"{count} pictures"
+
+
+def test_documentation():
+    """Links, pictures, examples and files in the documentation."""
+    root = manual.FOLDER.parent
+    assert manual.available() and not manual.problems(), manual.problems()
+    assert {p.name for p in manual.FOLDER.glob("*.md")} == set(manual.FILES)
+    assert (manual.FOLDER / "4-examples.md").read_text(encoding="utf-8") == manual.examples_page(), "run build_docs.py --text"
+    pictures = {b[2].split("/")[-1] for name in manual.FILES for b in manual.load(name) if b[0] == "picture"}
+    assert {p.name for p in (manual.FOLDER / "images").iterdir()} == pictures | {"window.png"}
+    assert licenses.texts()[0][1].startswith(version.LICENSE) and version.AUTHOR in licenses.texts()[0][1]
+    for file, words in (("CHANGELOG.md", f"## [{version.__version__}]"), ("CITATION.cff", f"version: {version.__version__}\n"), ("CITATION.cff", 'license: MIT\n')):
+        assert words in (root / file).read_text(encoding="utf-8"), (file, words)
+    files = manual.load("6-reports-and-files.md")
+    given = [b[1] for b in files if b[0] == "code" and b[1].startswith("{")]
+    for text in given:
+        data = json.loads(text)
+        run = from_response(data) if "response" in data else from_graph(load_edges(data))
+        assert reconstruct(run, wanted=None).complete and run.solutions, text
+    shown = io.StringIO()
+    with contextlib.redirect_stdout(shown), contextlib.suppress(SystemExit):
+        command_line(["--help"])
+    for option in re.findall(r"`(--[a-z-]+)", (manual.FOLDER / "7-command-line-and-python.md").read_text(encoding="utf-8")):
+        assert option in shown.getvalue() + " --full --help", option
+    before, space = os.getcwd(), {}
+    with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):       # the examples in Python work, in this order
+        os.chdir(folder)
+        try:
+            for block in manual.load("7-command-line-and-python.md"):
+                if block[0] == "code" and "import" in block[1]:
+                    exec(block[1], space)                        # noqa: S102
+            assert {"three.html", "three.tex"} <= set(os.listdir(folder)) and space["trials"] >= 1
+        finally:
+            os.chdir(before)
+    for name, text in (("CITATION.cff", f"version: {version.__version__}\n"), ("CHANGELOG.md", f"## [{version.__version__}]"), ("README.md", "docs/README.md")):
+        path = root / name
+        assert not path.exists() or text in path.read_text(encoding="utf-8"), name                # the executable contains only some of these files
+    return f"{len(manual.FILES)} pages, {len(pictures)} pictures"
+
+
+def test_window():
+    """Opens the window, if there is a display, and uses its pages and buttons."""
+    try:
+        import tkinter
+        from tkinter import filedialog, messagebox
+        root = tkinter.Tk()
+    except Exception as error:
+        return f"skipped: {error}"
+    from .window import Window
+    from .window.help import LicenseWindow
+    problems, messages, kept, asking = [], [], {name: getattr(messagebox, name) for name in ("showerror", "showinfo")}, filedialog.asksaveasfilename
+    for name in kept:                                            # nobody is here to press OK
+        setattr(messagebox, name, lambda title, text="", **_options: messages.append(f"{title}: {text}"))
+    root.report_callback_exception = lambda kind, value, trace: problems.append(value)
+    w = Window(root)
+
+    def wait(seconds=0.05):
+        end = time.time() + seconds
+        while time.time() < end or w.worker.busy:
+            root.update()
+            time.sleep(0.002)
+            assert time.time() < end + 60 and not problems, problems
+
+    try:
+        wait(0.3)
+        for start in (w.find_one, w.find_all):
+            start()
+            wait()
+            for page in w.pages.tabs:
+                w.pages.select(page)
+                wait()
+        assert w.run.complete and len(w.run.solutions) == 1
+        texts = LicenseWindow(w)
+        wait()
+        assert version.AUTHOR in texts.text.get("1.0", "end")
+        texts.destroy()
+        w.graph_page.pick("x1")                                   # a click on a vertex, then on another one
+        w.graph_page.pick("b")
+        assert (w.editor.a_var.get(), w.editor.b_var.get()) == ("x1", "b")
+        run, places = w.run, dict(w.model.positions)              # another picture, and back: the results stay
+        w.graph_page.arrange()
+        assert w.run is run and w.model.positions != places
+        w.undo()
+        assert w.run is run and w.model.positions == places
+        w.pages.select(w.details_page)
+        w.details_page.show_way()
+        wait()
+        assert root.focus_lastfor() is w.details_page.tree        # it has the keyboard now, and not a list at the left side
+        with tempfile.TemporaryDirectory() as folder:             # everything which can be saved, and opened again
+            name = [""]
+            filedialog.asksaveasfilename = lambda **_options: name[0]
+            for file, save in (("graph.json", w.save_graph), ("response.json", w.save_response), ("record.txt", w.details_page.save), ("report.html", w.report_page.save),
+                               ("report.tex", w.report_page.save), ("report.txt", w.report_page.save), ("found.json", w.all_page.save), ("graph.svg", w.graph_page.board.save),
+                               ("graph.tex", w.graph_page.board.save), ("step.svg", w.steps_page.board.save), ("search.svg", w.details_page.board.save)):
+                name[0] = os.path.join(folder, file)
+                save()
+                assert os.path.getsize(name[0]) > 100, file
+            assert "<svg" in open(os.path.join(folder, "report.html"), encoding="utf-8").read()
+            w.graph_page.board.copy_tikz()
+            assert "tikzpicture" in root.clipboard_get()
+            board, sheet = w.graph_page.board, w.graph_page.board.sheet()
+            whole = painting.Sheet(board.width, board.height)
+            board.paint(whole)
+            assert len(sheet.items) == len(whole.items) and sheet.height < whole.height and sheet.width <= whole.width, (sheet.height, whole.height)
+            w.report_page.copy()
+            for file in ("graph.json", "found.json", "response.json"):
+                w.read_file(os.path.join(folder, file))
+                assert bool(w.model.edges) == (file != "response.json"), file
+                w.find_all()
+                wait()
+                assert w.run.complete and len(w.run.solutions) == 1, file
+            open(os.path.join(folder, "wrong.json"), "w").write('{"edges": [{"a": "g1", "b": "x", "length": "one"}]}')
+            w.read_file(os.path.join(folder, "wrong.json"))
+            assert len(messages) == 1 and w.model.response is not None, messages
+            messages.clear()
+        w.left.select(w.examples)
+        wait(0.2)
+        for key in ("unknown-1", "three"):                        # the list of the examples follows
+            w.open_example(key)
+            wait()
+            assert w.examples.tree.bbox(key), key
+        w.find_all()
+        wait()
+        assert len(w.run.solutions) == 3
+        for k in range(3):
+            w.choose(k)
+            w.move(1)
+        w.glued.set(True)
+        w.glue_changed()
+        w.pages.select(w.report_page)
+        for level in report.LEVELS.values():
+            w.report_page.level.set(level)
+            w.report_page.build()
+            wait()
+        w.pages.select(w.all_page)
+        w.all_page.take()                                         # the graph chosen as the given one, then back
+        wait()
+        assert w.model.edges and w.run is None
+        w.undo()
+        for name in manual.FILES:
+            w.manual(name)
+            wait()
+        w.manual_page.wanted.set("gluing")
+        w.manual_page.search()
+        w.manual_page.follow("program:example/main")
+        assert w.example == "main"
+        w.random.vars["seed"].set("5")
+        for kind in KINDS.values():
+            w.random.kind.set(kind.title)
+            w.new_random()
+            wait()
+            assert not messages and w.model.edges, (kind.title, messages)
+        assert w.random.vars["valence"].get() == ""
+        w.clear()
+        for a, b, n in (("g1", "x", "1"), ("x", "y", "2"), ("x", "y", "2"), ("y", "y", "1")):     # the graph of the page First steps
+            w.editor.a_var.set(a)
+            w.editor.b_var.set(b)
+            w.editor.length_var.set(n)
+            w.editor.add_edge()
+        w.find_all()
+        wait()
+        assert len(w.run.solutions) == 4
+        w.make_glued()
+        w.attach_all()
+        w.open_example("unknown-1")
+        assert w.model.response is not None and not w.model.edges
+        w.find_all()
+        wait()
+        assert len(w.run.solutions) == 1
+        w.larger(1)
+        w.larger(0)
+        wait()
+        assert not problems and not messages, (problems, messages)
+        w.make_partner()                                          # there is no graph: it is said, and nothing happens
+        w.editor.add_edge()
+        assert len(messages) == 2 and w.model.response is not None, messages
+        return f"Tk {root.tk.call('info', 'patchlevel')}, scale {w.look.scale}"
+    finally:
+        for name, function in kept.items():
+            setattr(messagebox, name, function)
+        filedialog.asksaveasfilename = asking
+        w.worker.close()
+        root.destroy()
+
+
 def test_enumeration(boundary, interior):
     row = [0] * 4
     for edges in enumeration(boundary, interior):
@@ -390,14 +779,19 @@ def test_enumeration(boundary, interior):
 
 
 def main():
-    full = "--full" in sys.argv[1:]
-    tests = [(test_lengths, ()), (test_types, ()), (test_random_generator, ()), (test_random_simple, ()), (test_examples, ()), (test_response_only, ()), (test_random_accessible, ()),
-             (test_hidden, ()), (test_completeness, ()), (test_details, ()), (test_peeling, ()), (test_orders, ()), (test_native, ())]
+    notation.console()
+    arguments = sys.argv[1:]
+    full, words = "--full" in arguments, [a for a in arguments if not a.startswith("-")]
+    tests = [(test_lengths, ()), (test_types, ()), (test_random_generator, ()), (test_random_simple, ()), (test_random_kinds, ()), (test_examples, (True,) if full else ()), (test_step, ()),
+             (test_response_only, ()), (test_random_accessible, ()), (test_hidden, ()), (test_completeness, ()), (test_details, ()), (test_peeling, ()), (test_orders, ()), (test_native, ()),
+             (test_notation, ()), (test_reports, ()), (test_pictures, ()), (test_documentation, ()), (test_window, ())]
     tests += [(test_enumeration, key) for key in TABLE if full or key == (1, 2)]
-    for test, arguments in tests:
+    for test, given in tests:
+        if words and not any(word in test.__name__ for word in words):
+            continue
         started = time.time()
-        result = test(*arguments)
-        print(f"ok   {test.__name__}{arguments if arguments else ''}  {time.time() - started:.1f} s  {result or ''}", flush=True)
+        result = test(*given)
+        print(f"ok   {test.__name__}{given if given else ''}  {time.time() - started:.1f} s  {result or ''}", flush=True)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,10 @@ ok  proposition_2 on 8 graphs: The inner products of the generators are the puls
 ok  proposition_4 on 8 graphs: At r = 0 the eikonals commute with Q; the part in Q_+ K is built from the spaces H_gamma(k); it gives the distances.
 ok  proposition_5 on 8 graphs: Total length and eikonal coordinates from the response (exact).
 ok  theorem_2 on 3 graphs, p = 2, 3: Omega and Omega_p have the same eikonal algebra (the same vectors beta up to a unitary map) and different responses.
-ok  propositions_8_and_9: Gluing and switching: the three graphs of Section 5.6, also inside of another graph (exact).
+ok  lemma_6_2: Every graph which passes the final test of Steps 3 and 4, i.e. has the given numbers for k <= 2(N - |Y|), has all the given pulses (complete searches for 40 random graphs, exact). 88 graphs accepted, 49 rejected
+ok  propositions_8_and_9: Gluing and switching: the three graphs of Section 5.6, also inside of another graph; equal waves which no symmetry exchanges (exact).
+ok  section_7_3: Graphs without loops and parallel edges with the same response: the wheel (gluing) and Proposition 10 (switching), also inside of another graph; the complete search gives 21 and 2 graphs, two of them in each case without loops and parallel edges (exact).
+ok  proposition_11: Blocks which cover every pair of vertices the same number of times give the same response: blocks of 3, 4 and 5 vertices with edges of length 1, 2 and 3 inside of random graphs, and the 30 Fano planes on seven given points; the complete search gives exactly these 30 graphs (exact).
 ok  corollary_2: A tree is the only graph in the class with its response: the complete search gives one graph (exact).
 ok  proposition_7, main example with a random potential: the differences between the jumps and the pulses tend to zero with the mesh:
       1/50: 0.0961, 1/100: 0.0478, 1/200: 0.0238, 1/400: 0.0119

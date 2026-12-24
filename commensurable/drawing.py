@@ -125,7 +125,7 @@ def layers_layout(g, roots):
                 near["v", v].append(y)
         near[y] += [z for z in g.near[y] if z != y]
     height = {v: (k + 0.5) / len(column) for column in columns for k, v in enumerate(column)}
-    for sweep in range(8):                                     # every vertex goes to the mean height of its neighbours
+    for sweep in range(8):                                     # every vertex goes to the mean height of its neighbors
         for column in columns[1:] if sweep % 2 == 0 else reversed(columns[1:]):
             wish = {v: sum(height[z] for z in near[v]) / len(near[v]) if near[v] else height[v] for v in column}
             column.sort(key=lambda v: wish[v])
@@ -135,7 +135,7 @@ def layers_layout(g, roots):
     return columns, bends
 
 
-SAMPLES = 36
+SAMPLES = 48
 
 
 def curves(edges, positions):
@@ -153,7 +153,7 @@ def curves(edges, positions):
             for k, i in enumerate(members):
                 a, b, _ = edges[i]
                 p, q = positions[a], positions[b]
-                offset = (k - (len(members) - 1) / 2) * 0.42 * min(unit, math.dist(p, q) or unit)
+                offset = (k - (len(members) - 1) / 2) * min(0.42, 1.05 / (len(members) - 1 or 1)) * min(unit, math.dist(p, q) or unit)
                 if (a, b) != (a0, b0):
                     offset = -offset
                 nx, ny = -(q[1] - p[1]), q[0] - p[0]

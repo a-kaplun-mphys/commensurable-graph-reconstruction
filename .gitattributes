@@ -1,0 +1,7 @@
+# text files have LF in the repository, files for the command line of Windows CRLF
+* text=auto
+*.bat text eol=crlf
+*.dll binary
+*.so binary
+*.ico binary
+*.png binary

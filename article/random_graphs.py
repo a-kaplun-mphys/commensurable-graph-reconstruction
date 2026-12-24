@@ -6,7 +6,7 @@
     python article/random_graphs.py large      graphs with 30 interior vertices, only the first graph is looked for
     python article/random_graphs.py simple     graphs without loops and parallel edges
 
-The seeds are fixed. A search is given up after BUDGET * 256 elementary steps, so everything except the times is reproducible.
+The seeds are fixed. A search is given up after BUDGET elementary steps, so everything except the times is reproducible.
 """
 import sys
 import time
@@ -21,7 +21,7 @@ from commensurable.tests import data_of
 
 native.enabled = False           # the compiled code has other elementary steps; with it the searches would be given up at other places
 SEED = 2026
-BUDGET = 500
+BUDGET = 128_000
 # interior vertices, cycles, boundary vertices, longest edge; number of graphs
 HIDDEN = (((5, 4, 4, 4), 100), ((5, 3, 3, 4), 100), ((5, 3, 1, 4), 100), ((8, 5, 3, 4), 50), ((10, 5, 4, 4), 30),
           ((15, 7, 6, 3), 20), ((20, 9, 8, 3), 10))
@@ -36,22 +36,24 @@ def median(values):
 
 
 def run(edges, wanted=None):
-    """Reconstruction from the response; the time until the first graph is found; all the checks of every graph."""
+    """Reconstruction from the response with all the checks of every graph. Second result: the time until the first graph is found, with the
+    computation of the given pulses and the checks, and the time of the procedure alone (from the pulses to the graph)."""
     started, first = time.time(), []
 
     def on_solution(solution):
         first.append(time.time() - started)
         assert all(check.passed for check in solution.checks)
 
-    data = reconstruct(data_of(edges), Control(Budget(BUDGET)), wanted=wanted, on_solution=on_solution)
+    data = data_of(edges)
+    reconstruct(data, Control(Budget(data, BUDGET)), wanted=wanted, on_solution=on_solution)
     if data.complete:
         assert any(s.relation == "isometric" for s in data.solutions), edges
-    return data, first[0] if first else None
+    return data, (first[0], data.solutions[0].seconds) if first else None
 
 
 def hidden():
     print("Graphs with hidden vertices")
-    print("interior  hidden  cycles  |G|  length<=  graphs  not visible  found  median, max. time (s)  completed  unique  N up to")
+    print("interior  hidden  cycles  |G|  length<=  graphs  not visible  found  median, max. time (s)  the procedure alone  completed  unique  N up to")
     for numbers, count in HIDDEN:
         source, times = generator(SEED), []
         invisible = found = completed = unique = largest = 0
@@ -65,8 +67,9 @@ def hidden():
             completed += data.complete
             unique += data.complete and len(data.solutions) == 1
         interior, cycles, boundary, longest = numbers
+        whole, alone = zip(*times)
         print(f"{interior:8}{interior - boundary:8}{cycles:8}{boundary:5}{longest:10}{count:8}{invisible:13}{found:7}"
-              f"{median(times):13.2f},{max(times):6.1f}{completed:13}{unique:8}{largest:9}", flush=True)
+              f"{median(whole):13.2f},{max(whole):6.1f}{median(alone):16.2f},{max(alone):6.1f}{completed:11}{unique:8}{largest:9}", flush=True)
 
 
 def without_hidden():
@@ -79,8 +82,9 @@ def without_hidden():
             times.append(first)
             invisible += not data.picture.visible_after_gluing
             largest = max(largest, data.space.N)
+        whole, alone = zip(*times)
         print(f"  interior, cycles, boundary, longest = {numbers}: {count} graphs, all found and isometric to the given ones; "
-              f"not visible (after gluing) {invisible}; N up to {largest}; time at most {max(times):.1f} s", flush=True)
+              f"not visible (after gluing) {invisible}; N up to {largest}; time at most {max(whole):.1f} s, the procedure alone {max(alone):.1f} s", flush=True)
 
 
 def large():
@@ -91,8 +95,9 @@ def large():
         started = time.time()
         _, first = run(random_kirchhoff_graph(source, *numbers), wanted=1)
         (lost if first is None else times).append(time.time() - started if first is None else first)
-    print(f"  {count} graphs; found within the bound {len(times)}, median time {median(times):.1f} s, at most {max(times):.1f} s; "
-          f"given up {len(lost)}" + (f", after {min(lost):.0f} to {max(lost):.0f} s" if lost else ""), flush=True)
+    whole, alone = zip(*times)
+    print(f"  {count} graphs; found within the bound {len(times)}, median time {median(whole):.1f} s, at most {max(whole):.1f} s, the procedure alone "
+          f"{median(alone):.1f} s, at most {max(alone):.1f} s; given up {len(lost)}" + (f", after {min(lost):.0f} to {max(lost):.0f} s" if lost else ""), flush=True)
 
 
 def simple():

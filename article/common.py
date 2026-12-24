@@ -5,6 +5,10 @@ import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
+from commensurable import notation  # noqa: E402
+
+notation.console()
+
 
 def random_kirchhoff_graph(source, interior, cycles, boundary, longest):
     """The random graphs of Section 8 (configuration model).
@@ -39,14 +43,17 @@ def is_simple(edges):
 
 
 class Budget:
-    """Stops a search after a given number of elementary steps (in units of 256), so that the results do not depend on the computer."""
+    """Stops the search of Step 4 after a given number of elementary steps, so that the results do not depend on the computer.
 
-    def __init__(self, units):
-        self.left = units
+    An elementary step is the choice of one edge inside a layer or of one group of edges which end at the same new vertex (``LayerSearch.ticks``).
+    """
+
+    def __init__(self, run, steps):
+        self.run, self.steps = run, steps
 
     def __call__(self):
-        self.left -= 1
-        return self.left < 0
+        search = self.run.record.search
+        return search is not None and search.ticks >= self.steps
 
 
 def generator(seed):

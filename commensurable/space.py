@@ -4,7 +4,6 @@ Vectors are columns of rational numbers in a basis of vectors A^j c_gamma; the i
 Gram matrix. All the arithmetic is exact (python-flint).
 """
 from fractions import Fraction
-from math import isqrt
 
 from flint import fmpq, fmpq_mat
 
@@ -30,14 +29,6 @@ def is_zero(matrix):
     return all(e == 0 for e in matrix.entries())
 
 
-def rational_root(a):
-    if a < 0:
-        return None
-    p, q = int(a.p), int(a.q)
-    u, v = isqrt(p), isqrt(q)
-    return fmpq(u, v) if u * u == p and v * v == q else None
-
-
 class VertexSpace:
     """H_Gamma with the operator A, the vectors c_gamma, the vector u of the function 1, and the total length.
 
@@ -56,7 +47,6 @@ class VertexSpace:
         self.uu = self.ip(self.u, self.u)
         self.steps = (self.uu + len(self.boundary)) / 2       # total length in units of h
         self._cheb = {-1: zero(self.N, self.N), 0: self.I}
-        self._inverse = {}
         self._rows = None
 
     # -- data -----------------------------------------------------------------
@@ -142,12 +132,6 @@ class VertexSpace:
             self._cheb[n] = 2 * self.A * self.cheb(n - 1) - self.cheb(n - 2)
         return self._cheb[n]
 
-    def cheb_inverse(self, n):
-        if n not in self._inverse:
-            matrix = self.cheb(n)
-            self._inverse[n] = None if matrix.det() == 0 else matrix.inv()
-        return self._inverse[n]
-
     def coordinates(self, x):
         """Eikonal coordinates tau_gamma(x): for a vertex vector, the distances to the boundary vertices."""
         if self._rows is None:
@@ -164,21 +148,21 @@ class VertexSpace:
     def vectors_of(self, unit_edges):
         """Vectors a_v = P alpha_v of the vertices of a graph with the same response (unit edges (a, b)).
 
-        <A^j c_gamma, alpha_v> is computed on the graph by averaging over the neighbours.
+        <A^j c_gamma, alpha_v> is computed on the graph by averaging over the neighbors.
         """
-        neighbours = {}
+        neighbors = {}
         for a, b in unit_edges:
-            neighbours.setdefault(a, []).append(b)
-            neighbours.setdefault(b, []).append(a)
-        inner = [v for v in neighbours if v not in self.boundary]
+            neighbors.setdefault(a, []).append(b)
+            neighbors.setdefault(b, []).append(a)
+        inner = [v for v in neighbors if v not in self.boundary]
         values = []
         for g in self.boundary:
-            near = neighbours[g][0]
-            row = {v: Q(0) for v in neighbours}
-            row[near] = Q(1, len(neighbours[near]))
+            near = neighbors[g][0]
+            row = {v: Q(0) for v in neighbors}
+            row[near] = Q(1, len(neighbors[near]))
             levels = [row]
             for _ in range(max(j for j, _ in self.index)):
-                new = {v: sum((row[w] for w in neighbours[v]), Q(0)) / len(neighbours[v]) for v in inner}
+                new = {v: sum((row[w] for w in neighbors[v]), Q(0)) / len(neighbors[v]) for v in inner}
                 for b in self.boundary:
                     new[b] = Q(0)
                 levels.append(new)

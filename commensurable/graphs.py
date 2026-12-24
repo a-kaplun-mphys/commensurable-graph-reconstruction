@@ -35,7 +35,7 @@ def common_step(lengths):
         ratio = length / first
         if isinstance(ratio, QNumber):
             raise GraphError("The lengths are not commensurable: the ratio of two of them is irrational. "
-                             "For such lengths use the program Metric Graph Propagation.")
+                             "The method needs a common step of all lengths.")
         ratios.append(Fraction(ratio))
     num, den = 0, 1
     for ratio in ratios:
@@ -90,17 +90,17 @@ def check(edges, types=None):
         raise GraphError("\n".join(wrong[:8] + ([f"… and {len(wrong) - 8} more."] if len(wrong) > 8 else [])))
     if not edges:
         raise GraphError("The graph has no edges.")
-    neighbours = {}
+    neighbors = {}
     for a, b, _ in edges:
-        neighbours.setdefault(a, set()).add(b)
-        neighbours.setdefault(b, set()).add(a)
-    start = next(iter(neighbours))
+        neighbors.setdefault(a, set()).add(b)
+        neighbors.setdefault(b, set()).add(a)
+    start = next(iter(neighbors))
     seen, stack = {start}, [start]
     while stack:
-        for w in neighbours[stack.pop()] - seen:
+        for w in neighbors[stack.pop()] - seen:
             seen.add(w)
             stack.append(w)
-    if len(seen) != len(neighbours):
+    if len(seen) != len(neighbors):
         raise GraphError("The graph is not connected.")
     count = valences(edges)
     if 1 not in count.values():

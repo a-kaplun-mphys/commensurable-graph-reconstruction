@@ -388,5 +388,6 @@ def _core(state, S, order, leaves, log, control, stats, record, started):
     state.record("K", "The core", lines, times=True)
     pulses = Passage(active, values)
     log.seconds = time.time() - started
-    # two different unknown parts have together at most ``left`` vertices, so the first ``left`` numbers are enough
-    yield from continue_from(state, active, pulses, min(len(values), int(left.p) + 2), int(left.p) - 1, control, stats, record)
+    # Lemma 6.2 cannot be used, because the dimension N is not known here. But the valences are at least 2, so two different unknown parts have
+    # together at most ``left`` vertices; the difference of their numbers Phi satisfies a recurrence of this order, and the first ``left`` numbers are enough
+    yield from continue_from(state, active, pulses, int(left.p) - 1, control, stats, record)

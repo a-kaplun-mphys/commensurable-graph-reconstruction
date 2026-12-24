@@ -262,23 +262,6 @@ class QNumber:
     def __repr__(self):
         return f"QNumber({self})"
 
-    def tex(self, latex=False):
-        frac = r"\tfrac" if latex else r"\frac"
-        parts = []
-        for s, c in self.terms:
-            mag = abs(c)
-            root = "" if s == 1 else rf"\sqrt{{{s}}}"
-            if mag.denominator == 1:
-                text = (str(mag.numerator) if (s == 1 or mag.numerator != 1) else "") + root
-            else:
-                top = str(mag.numerator) if (s == 1 or mag.numerator != 1) else ""
-                text = f"{frac}{{{top}{root}}}{{{mag.denominator}}}" if top or root else f"{frac}{{1}}{{{mag.denominator}}}"
-            parts.append(("-" if c < 0 else "+", text))
-        out = parts[0][1] if parts[0][0] == "+" else "-" + parts[0][1]
-        for sign, text in parts[1:]:
-            out += sign + text
-        return out
-
 
 def parse_number(text):
     """Exact number from text: 2, 3.3, 57/10, sqrt(2), 1+sqrt(3)/2, 2√5 ..."""
@@ -317,19 +300,3 @@ def parse_number(text):
 def text_of(x):
     """Short text of an exact number."""
     return str(x)
-
-
-def tex_of(x, latex=False):
-    if isinstance(x, QNumber):
-        return x.tex(latex)
-    x = Fraction(x)
-    if x.denominator == 1:
-        return str(x.numerator)
-    frac = r"\tfrac" if latex else r"\frac"
-    sign = "-" if x < 0 else ""
-    return f"{sign}{frac}{{{abs(x.numerator)}}}{{{x.denominator}}}"
-
-
-def rational_coordinates(x):
-    """Coordinates of x in the basis (1, sqrt 2, sqrt 3, sqrt 5, ...): {s: Fraction}."""
-    return _terms(x)

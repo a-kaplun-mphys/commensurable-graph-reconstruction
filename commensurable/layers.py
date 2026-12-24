@@ -11,7 +11,7 @@ For x in X put psi_v^k(x) = <A_X^k z_v, alpha_x>. Then nu_x psi^0_v(x) = m_vx, n
 
 where only the layers up to j contribute. So the pulses with k = 2j-2 determine which sets of vertices X_j (their valences
 and their edges to X_(j-1)) are possible, and those with k = 2j-1 the edges inside X_j. All the terms are nonnegative, which
-excludes most of the choices at once. Partial graphs which differ only by an isomorphism are considered once.
+excludes most of the choices at once. Partial graphs which differ only by a relabeling of the new vertices are considered once.
 
 The search is complete: it gives all the graphs with the given numbers Phi and the given sum of the valences.
 
@@ -761,7 +761,7 @@ def _common(numbers):
 
 
 def _isomorphic(first, second):
-    """Isomorphism of two coloured graphs with equal multisets of colours (an exact test, by backtracking)."""
+    """Isomorphism of two colored graphs with equal multisets of colors (an exact test, by backtracking)."""
     color1, near1, data1 = first
     color2, near2, data2 = second
     size = len(color1)
@@ -769,7 +769,7 @@ def _isomorphic(first, second):
     for y in range(size):
         same.setdefault(color2[y], []).append(y)
     order, placed = [], set()
-    for start in sorted(range(size), key=lambda x: len(same.get(color1[x], ()))):      # neighbours after neighbours
+    for start in sorted(range(size), key=lambda x: len(same.get(color1[x], ()))):      # neighbors after neighbors
         stack = [start]
         while stack:
             x = stack.pop()

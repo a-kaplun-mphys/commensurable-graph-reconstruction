@@ -8,7 +8,7 @@ import sys
 from flint import fmpq
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
-from commensurable import graphs                                                            # noqa: E402
+from commensurable import graphs, notation                                                  # noqa: E402
 from commensurable.examples import EXAMPLES                                                 # noqa: E402
 from commensurable.layers import LayerSearch                                                # noqa: E402
 from commensurable.procedure import edges_text, from_graph, load_edges, reconstruct         # noqa: E402
@@ -16,6 +16,7 @@ from commensurable.solver import Statistics, _Pulses, _pass, _start             
 from commensurable.space import VertexSpace, text                                           # noqa: E402
 
 SHOWN = 9
+notation.console()
 
 
 class Trace(LayerSearch):
@@ -57,8 +58,8 @@ class Trace(LayerSearch):
         return ""
 
 
-def show(name):
-    print("=" * 100, name, "", sep="\n")
+def show(name, title):
+    print("=" * 100, title, "", sep="\n")
     run = from_graph(load_edges(EXAMPLES[name]))
     print("graph:", edges_text(run, run.edges))
     names = run.boundary
@@ -91,7 +92,7 @@ def show(name):
     left = int(state.left.p)
     print(f"\nStep 4, the complete search; the sum of the valences of the unknown part is {left}")
     search = Trace({(a, b): pulses.between(a, b) for a, b in pairs}, [int(state.op[x].p) for x in active], left,
-                   space.N + left // 2 + 2)
+                   2 * (space.N - len(state.v)))                                            # Lemma 6.2
     found = sum(1 for _ in search.run())
     print(f"partial graphs considered: {search.partial_graphs}; graphs found: {found}")
     run = reconstruct(from_graph(load_edges(EXAMPLES[name])), wanted=None)
@@ -104,5 +105,5 @@ def show(name):
 
 
 if __name__ == "__main__":
-    show("main example of the article (Figure 1)")
-    show("three graphs with one response (Section 5.6)")
+    show("main", "main example of the article (Figure 1)")
+    show("three", "three graphs with one response (Section 5.6)")

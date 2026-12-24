@@ -176,7 +176,7 @@ class Details:
         if record.pulses is not None:
             result = next((e for e in record.closing if e[0] == "result"), None)
             good = result is not None and result[1] is not None
-            out.append(Item("Step 3: closing by edges between found vertices", self._step3, self._step3_items, key="C",
+            out.append(Item("Step 3: closing", self._step3, self._step3_items, key="C",
                             status="good" if good else "", leads=good,
                             result="" if result is None else "a graph is found" if good else "hidden vertices"))
         else:
@@ -185,15 +185,15 @@ class Details:
             root = record.search.root
             if root.budget is not None or root.children:
                 found = sum(1 for s in run.solutions if s.found.state.hidden is not None)
-                out.append(Item("Step 4: hidden vertices, layer by layer", lambda page: self._root(page),
+                out.append(Item("Step 4: the layers", lambda page: self._root(page),
                                 lambda: self._choices(root), key="L", node=root, leads=root.alive,
                                 status="good" if root.alive else "bad" if root.done else "open",
                                 result=f"{count_text(found, 'graph')} found" if found else
                                 "no other graph" if root.done and run.solutions else "no graph" if root.done else "not finished"))
             else:
-                out.append(Item("Step 4: hidden vertices, layer by layer", self._not_run, key="L", result="not started"))
+                out.append(Item("Step 4: the layers", self._not_run, key="L", result="not started"))
         elif record.pulses is not None and record.closing:
-            out.append(Item("Step 4: hidden vertices, layer by layer", self._not_run, key="L", result="not started"))
+            out.append(Item("Step 4: the layers", self._not_run, key="L", result="not started"))
         if run.solutions:
             out.append(Item("The graphs found and their checks", self._results, self._result_items, status="good" if all(
                 c.passed for s in run.solutions for c in s.checks) else "bad", key="G",
@@ -226,7 +226,7 @@ class Details:
         page.used("The pulses M_j.")
         page.computed("The moments μ_j, then the basis A^j c(γ), its Gram matrix and the matrix of A, the function 1, "
                       "and the numbers of the vertices next to the boundary. Open the entry to see each of them.")
-        page.found(f"The space of the vertices H has the dimension N = {S.N}, the total length is |Ω| = {run.measure(int(S.steps.p))}.")
+        page.found(f"The space of the vertices ℋ_Γ has the dimension N = {S.N}, the total length is |Ω| = {run.measure(int(S.steps.p))}.")
         state = run.record.state
         if state is not None:
             first = state.steps[0].vertices
@@ -234,9 +234,9 @@ class Details:
                 f"{state.names[i]} (valence {text(state.nu[i])})" for i in range(first)) + ".")
 
     def _step1_items(self):
-        yield Item("The moments μ_j", self._moments)
-        yield Item("The basis, the Gram matrix and the operator A", self._basis)
-        yield Item("The function 1 and the total length", self._length)
+        yield Item("The moments", self._moments)
+        yield Item("Basis, Gram matrix and operator A", self._basis)
+        yield Item("Function 1 and total length", self._length)
         state = self.run.record.state
         if state is not None:
             for i in range(state.steps[0].vertices):
@@ -268,10 +268,10 @@ class Details:
                       "The first dependent ones: " + self._cut(dropped, most=40) + ".")
         self._matrix(page, COMPUTED, "Gram matrix G (row and column (j, γ) for A^j c(γ))", S.G, labels)
         self._matrix(page, COMPUTED, "Matrix of the operator A in this basis, A = G⁻¹ (μ_{i+j+1})", S.A, labels)
-        page.found(f"N = dim H = {S.N}.")
+        page.found(f"N = dim ℋ_Γ = {S.N}.")
         page.check(S.G.rank() == S.N, "The Gram matrix is not degenerate: the vectors kept are independent.")
         B = S.G * S.A
-        page.check(B == B.transpose(), "A is a symmetric operator in H.")
+        page.check(B == B.transpose(), "A is a symmetric operator in ℋ_Γ.")
 
     def _length(self, page):
         S, run = self.run.space, self.run
@@ -305,7 +305,7 @@ class Details:
         plain, moved = self._tables()
         nu, source = state.nu[i], state.came[i]
         if source is None:
-            page.used(f"The vector c({beside[0]})" + (f" = c({') = c('.join(beside[1:])}): these boundary vertices have a common neighbour"
+            page.used(f"The vector c({beside[0]})" + (f" = c({') = c('.join(beside[1:])}): these boundary vertices have a common neighbor"
                                                      if len(beside) > 1 else "") + f": it is the vector of the vertex next to {beside[0]}.")
             page.computed(f"‖α({name})‖² = ‖c({beside[0]})‖² = ½(1 + M_1({beside[0]},{beside[0]})) = {text(plain[i][i])}.")
         else:
@@ -347,7 +347,7 @@ class Details:
     # -- Step 2 -----------------------------------------------------------------------
     def _step2(self, page):
         state, first = self.run.record.state, self.run.record.state.steps[0]
-        page.used("The found vertices v with their open edges: z_v = ν_v A α_v − Σ m_vw α_w is the sum of the vectors of the neighbours "
+        page.used("The found vertices v with their open edges: z_v = ν_v A α_v − Σ m_vw α_w is the sum of the vectors of the neighbors "
                   "which are not found, o_v = ⟨1, z_v⟩ is their number (5.1).")
         page.computed("After Step 1 the numbers of the open edges are " + self._cut(
             f"o({state.names[i]}) = {o}" for i, o in enumerate(first.open)) + ".")
@@ -429,7 +429,7 @@ class Details:
                 _, x, length, n, _ = event
                 title = f"{'Loop' if n == 1 else f'{n} loops'} at {names[x]} of length {L(length)}"
             elif event[0] == "echo":
-                title, (_, _, rest, ends) = f"The echoes at {names[event[1]]}", event
+                title, (_, _, rest, ends) = f"The pulses which return to {names[event[1]]}", event
                 status = "bad" if ends < 0 or int(ends.p) % 2 or ends == 0 and any(rest) else ""
             else:
                 title, status = "Result of Step 3", "good" if event[1] is not None else "bad"
@@ -445,13 +445,19 @@ class Details:
         self._phi_tables(page)
         left = state.left
         page.found(f"The sum of the valences of the vertices which are not found: ‖1‖² − Σ ν_v = {text(state.S.uu)} − "
-                   f"{text(state.S.uu - left)} = {text(left)}.")
+                   f"{text(state.S.uu - left)} = {text(left)}.", self._enough())
         page.check(all(values[0][a][a] > 0 for a in range(len(record.active))), "Φ_vv(0) = ‖z_v‖² > 0 for every open vertex.")
+
+    def _enough(self):
+        """Which numbers are compared in Steps 3 and 4, and why they are enough."""
+        state, last = self.run.record.state, self.run.record.last
+        return (f"The vectors A_X^k z_v span a space of the dimension N − |Y| = {state.S.N} − {len(state.v)} = {last // 2}, where |Y| is the number of the "
+                f"found vertices. So a graph has the given response if its numbers Φ(k) are equal to the given ones for k ≤ 2(N − |Y|) = {last} (Lemma 6.2).")
 
     def _phi_tables(self, page):
         values = self.run.record.pulses.values
         page.computed("Φ_vw(k) = ⟨A_X^k z_v, z_w⟩, the sum over the walks from v to w with k+1 points in the unknown part:")
-        count = min(len(values), self.run.record.count)
+        count = self.run.record.last + 1
         self._series(page, COMPUTED, "k", [(n, lambda k, p=p: values[k][p[0]][p[1]]) for p, n in self._pairs("Φ")], 0, count)
         page.computed("F_vw(k) = 2^(k+1) Φ_vw(k):")
         self._series(page, COMPUTED, "k", [(n, lambda k, p=p: values[k][p[0]][p[1]] * 2 ** (k + 1)) for p, n in self._pairs("F")], 0, count)
@@ -466,7 +472,7 @@ class Details:
             self._closing_result(page, event)
             return
         values, active = record.pulses.values, record.active
-        count = record.count
+        count = record.last + 1
         given = lambda x, y: [values[k][active.index(x)][active.index(y)] * 2 ** (k + 1) for k in range(count)]
         earlier = record.closing[:number]
         if event[0] == "edge":
@@ -487,14 +493,14 @@ class Details:
             _, x, rest, ends = event
             page.used(f"F({names[x]},{names[x]}): " + self._numbers(given(x, x)))
             joined = [e for e in earlier if e[0] == "edge" and x in e[1:3]]
-            page.computed("The echoes from the edges found: " + (self._cut(
+            page.computed("The contributions of the edges found: " + (self._cut(
                 f"{product_text(e[4], 1)} × (T^k)_(1,1) of the edge of length {L(e[3])}" for e in joined) if joined else "none") + ".",
                 "What is left: " + self._numbers(rest) + ".")
             page.found(f"{text(ends)} open ends at {names[x]} are left; they can only belong to loops." if ends else
                        f"All the open edges of {names[x]} are used.")
             page.check(ends >= 0 and int(ends.p) % 2 == 0, f"The number of the ends left, {text(ends)}, is even and not negative.")
             if ends == 0:
-                page.check(not any(rest), "Nothing is left of the echoes.")
+                page.check(not any(rest), "Nothing is left.")
         else:
             _, x, length, n, rest = event
             previous = next(e for e in reversed(earlier) if e[0] in ("echo", "loop") and e[1] == x)
@@ -515,7 +521,8 @@ class Details:
             return
         page.found("The last edges: " + self._cut((f"{'' if n == 1 else f'{n} × '}{state.names[x]}–{state.names[y]}, length {L(length)}"
                                                  for x, y, length, n in found), "; ", most=40) + ".")
-        page.check(True, f"All the numbers F(k), k < {self.run.record.count}, are explained by these edges, and no open edges remain.")
+        page.check(True, f"All the numbers F(k), k ≤ {self.run.record.last}, are explained by these edges, and no open edges remain. These numbers are "
+                         "enough, see 'The numbers Φ and F'.")
         page.check(True, f"The sum of the valences of the points on them is {text(state.left)}, as it must be.")
 
     # -- Step 4 -----------------------------------------------------------------------
@@ -581,8 +588,8 @@ class Details:
                     leads=last.alive)
 
     def _again(self, page, j):
-        page.found(f"These choices of the layer {j} give partial graphs which are isomorphic to one of those considered before: only the names of the "
-                   "new vertices are different, the found vertices stay fixed. They are skipped and get no numbers of their own.")
+        page.found(f"These choices of the layer {j} give partial graphs which differ from those considered before only by a relabeling of the new "
+                   "vertices. They are skipped and get no numbers of their own.")
 
     def _unsuitable(self, page, j):
         page.found(f"These vertices of the layer {j} satisfy the equations for Φ({2 * j - 2}), but no edges between them satisfy those for "
@@ -621,7 +628,7 @@ class Details:
                 return "bad", "wrong total length"
             if kind == "pulse":
                 k, v, w = last.why[1:4]
-                return "bad", f"wrong Φ({names[v]},{names[w]})({k})"
+                return "bad", f"wrong Φ({k})" if len(names) == 1 else f"wrong Φ({names[v]},{names[w]})({k})"
             return "bad", f"wrong Φ({2 * layer - 2 if kind == 'vertices' else 2 * layer - 1})"
         if last.alive:
             return "good", "leads to a graph"
@@ -630,6 +637,53 @@ class Details:
         if leaf is None:
             return "bad", "no edges inside fit"
         return "bad", f"no layer {last.layer + 1} fits" if not (last.children or last.missing) else "all ways are rejected"
+
+    def search_rows(self, most=36):
+        """The choices of Step 4 for the picture of the search: [(layer, row of the parent, text, verdict, status, node)] and the number of the layers.
+
+        Everything is shown if there are not more than ``most`` choices; otherwise the ways to the graphs and some of the others.
+        """
+        root, rows = self.run.record.search.root, []
+
+        def count(node, limit):
+            total, waiting = 0, [node]
+            while waiting and total <= limit:
+                numbered, _, _ = self._entries(waiting.pop())
+                total += len(numbered)
+                waiting += [leaf for _, leaf in numbered]
+            return total
+
+        everything = count(root, most) <= most
+
+        def write(node, parent, layer):
+            numbered, unsuitable, again = self._entries(node)
+            skipped = others = 0
+            for chosen, leaf in numbered:
+                if not everything:
+                    if len(rows) >= most or not leaf.alive and others >= (4 if layer == 1 else 1):
+                        skipped += 1
+                        continue
+                    others += not leaf.alive
+                status, result = self._verdict(chosen, leaf)
+                rows.append((layer, parent, f"{leaf.graph.number}: {self._short(chosen, leaf)}", result, status, leaf))
+                if leaf.children:
+                    write(leaf, len(rows) - 1, layer + 1)
+            hidden = node.missing + sum(chosen.missing for chosen in node.children)
+            for n, one, many in ((skipped + hidden, "more choice", "more choices"), (len(unsuitable), "choice without suitable edges", "choices without suitable edges"),
+                                 (len(again), "repetition", "repetitions")):
+                if n:
+                    rows.append((layer, parent, f"… {n} {one if n == 1 else many}", "", "same", None))
+
+        write(root, None, 1)
+        return rows, max((row[0] for row in rows), default=1)
+
+    def search_head(self):
+        """What the search begins with: the vertices with open edges."""
+        names, search = self._open_names(), self.run.record.search
+        if len(names) == 1:
+            value = lambda k: text(self.run.record.pulses.values[k][0][0])
+            return f"{names[0]}: {count_text(search.opened[0], 'open edge')}\nΦ(0) = {value(0)}, Φ(1) = {value(1)}"
+        return "Open edges\n" + self._cut((f"{v}: {o}" for v, o in zip(names, search.opened)), most=8)
 
     def _root(self, page):
         search, root = self.run.record.search, self.run.record.search.root
@@ -648,8 +702,8 @@ class Details:
                 page.found(f"All the partial graphs with valences up to {search.finished} have been considered.")
         self._equations(page, root)
         self._next(page, root)
-        page.found(f"Partial graphs considered: {search.partial_graphs}; rejected: {search.rejected}; skipped because an isomorphic one was "
-                   f"considered before: {search.repeated}.")
+        page.found(f"Partial graphs considered: {search.partial_graphs}; rejected: {search.rejected}; skipped because they differ from an "
+                   f"earlier one only by a relabeling: {search.repeated}.")
 
     def _equations(self, page, node):
         """The right-hand sides for the layer node.layer + 1."""
@@ -769,7 +823,7 @@ class Details:
             page.check(False, f"One of these numbers is negative: the edges to the layer {j - 1} already give more than Φ({k1}). Rejected.")
             return
         if chosen.status == "repeated":
-            page.check(False, f"The partial graph is isomorphic to {self._earlier(chosen)} (the found vertices stay fixed). It gives "
+            page.check(False, f"The partial graph differs from {self._earlier(chosen)} only by a relabeling of the new vertices. It gives "
                               "nothing new and is skipped.")
             return
         if leaf is None:
@@ -794,7 +848,8 @@ class Details:
         page.found("Inside the layer: " + (self._cut((line.split(":")[0] for line in lines), most=24) if lines else "no edges") + ".")
         page.check(sums == list(chosen.target), f"The sums are equal to these numbers: all the pulses F(k), k ≤ {k1}, are reproduced.")
         if leaf.status == "repeated":
-            page.check(False, f"The partial graph is isomorphic to {self._earlier(leaf)}. It gives nothing new and is skipped.")
+            page.check(False, f"The partial graph differs from {self._earlier(leaf)} only by a relabeling of the new vertices. It gives nothing "
+                              "new and is skipped.")
             return
         rest = [(g.name(n + a), r) for a, r in enumerate(leaf.ends) if r]
         if rest:
@@ -816,7 +871,7 @@ class Details:
             return
         if leaf.status == "found":
             page.check(True, f"All the numbers Φ_vw(k), k ≤ {search.last}, computed from this graph are equal to the given ones. This is enough "
-                             "for the equality of the responses (k < N + |X|).")
+                             "for the equality of the responses, see 'The numbers Φ and F' in Step 3.")
             if leaf.same is not None:
                 solution = self.run.solutions[leaf.same]
                 page.found(f"This is the graph {leaf.same + 1}: " + self._cut(
@@ -873,9 +928,9 @@ class Details:
         for check in s.checks:
             page.check(check.passed, check.text + ".")
         if p is None:
-            page.found("The vertex space was not computed: the leaf peeling does not need it, and there was nothing to compare with its help.")
+            page.found("The space ℋ_Γ was not computed: the leaf peeling does not need it, and there was nothing to compare with its help.")
             return
-        page.found(f"Every vertex is visible from the boundary: the {p.size} vectors are different and span H." if p.visible else
+        page.found(f"The graph is visible from the boundary: the {p.size} vectors are different and span ℋ_Γ." if p.visible else
                    f"Not a check of the result: the graph is {'visible only after gluing' if p.visible_after_gluing else 'not visible from the boundary'}. "
                    "The method does not need this.")
 
@@ -893,7 +948,7 @@ class Details:
 
     # -- one step of a graph found ---------------------------------------------------------
     def of_step(self, solution, number):
-        """The items which belong to the step ``number`` of a graph found: for the tab with the steps."""
+        """The items which belong to the step ``number`` of a graph found: for the page Procedure."""
         steps = solution.found.steps
         step = steps[number]
         top = {item.key: item for item in self.items() if isinstance(item.key, str)}
@@ -1114,8 +1169,14 @@ class PeelingDetails(Details):
         page.used("The numbers F computed for the core, see the entry before.", "Open edges: " + self._cut(
             f"{state.names[x]}: {text(state.op[x])}" for x in record.active) + ".")
         self._phi_tables(page)
-        page.found(f"The sum of the valences of the vertices which are not found: {text(state.left)}.")
+        page.found(f"The sum of the valences of the vertices which are not found: {text(state.left)}.", self._enough())
         page.check(all(record.pulses.values[0][a][a] > 0 for a in range(len(record.active))), "Φ_vv(0) > 0 for every open vertex.")
+
+    def _enough(self):
+        """The dimension N is not known here; the valences are used instead."""
+        left = text(self.run.record.state.left)
+        return (f"The valences are at least 2, so two different unknown parts have together at most {left} vertices. So a graph has the given response if its "
+                f"numbers Φ(k) are equal to the given ones for k < {left}.")
 
     def _all_found(self, page):
         page.used("The numbers of the open edges.")

@@ -9,10 +9,10 @@ Run from the project folder, inside the project's virtual environment:
 Temporary files go to a work folder outside the project (system temp folder; change it with
 --workdir, or use --here for build/ in the project), because cloud-synchronised folders
 (OneDrive, Dropbox) lock the files PyInstaller rewrites. The executable is started once with
-``--check`` (a small computation without a window). The result is copied to ``dist/`` in the project,
-together with the README and the change log:
+``--check`` (a short test of the computations and of the window). The result is copied to ``dist/`` in the project:
     dist/CommensurableReconstruction-<version>.exe          (Windows, --onefile)
     dist/CommensurableReconstruction-<version>/             (--onedir)
+It contains the documentation, the change log and the licenses of the program, of Python and of the libraries.
 
 The version is that of commensurable/version.py. On Windows the version and the credits are also embedded in the
 executable (right click -> Properties -> Details). Executables are built for the operating system you run this script on.
@@ -25,17 +25,21 @@ import subprocess
 import sys
 import tempfile
 
-from commensurable import native, version
+from commensurable import licenses, native, version
 
 ROOT = pathlib.Path(__file__).resolve().parent
 BUILD_DIR = ROOT / "build"
 DIST_DIR = ROOT / "dist"
 
 SCRIPT = "main.py"
-HIDDEN_IMPORTS = ("commensurable.gui", "commensurable.graphs", "commensurable.exact", "commensurable.space", "commensurable.solver",
-                  "commensurable.layers", "commensurable.native", "commensurable.procedure", "commensurable.drawing", "commensurable.examples", "mpmath", "flint")
+HIDDEN_IMPORTS = tuple("commensurable." + name for name in (
+    "details", "drawing", "exact", "examples", "graphs", "layers", "licenses", "manual", "native", "notation", "painting", "peeling", "procedure", "random_graphs", "report", "solver",
+    "space", "version", "window", "window.board", "window.help", "window.icon", "window.main", "window.model", "window.pages", "window.panels", "window.rich", "window.series",
+    "window.theme", "window.worker")) + ("mpmath", "flint")
+# files which the program reads: (file or folder in the project, folder in the executable)
+DATA = (("docs", "docs"), ("CHANGELOG.md", "."), ("LICENSE", "."), ("commensurable/window/icon.png", "commensurable/window"))
+ICON = ROOT / "commensurable" / "window" / "icon.ico"
 EXCLUDES = ("matplotlib", "numpy", "scipy", "PIL", "networkx", "PyQt5", "PyQt6", "PySide6", "IPython", "pytest")
-DOCUMENTS = ("README.md", "CHANGELOG.md")
 
 
 def write_windows_version_file(path):
@@ -160,6 +164,12 @@ def build(options, run_pyinstaller):
         arguments += ["--exclude-module", module]
     for module in HIDDEN_IMPORTS:
         arguments += ["--hidden-import", module]
+    for source, target in DATA:
+        arguments += ["--add-data", f"{ROOT / source}{os.pathsep}{target}"]
+    for package in licenses.LIBRARIES:
+        arguments += ["--copy-metadata", package]                # with its license
+    if licenses.python_license():
+        arguments += ["--add-data", f"{licenses.python_license()}{os.pathsep}licenses/python"]
     library = pathlib.Path(native.__file__).resolve().parent / native.file_name()
     if library.exists():
         arguments += ["--add-binary", f"{library}{os.pathsep}commensurable/native"]
@@ -168,7 +178,7 @@ def build(options, run_pyinstaller):
     if sys.platform.startswith("win"):
         version_file = work / "file_version_info.txt"
         write_windows_version_file(version_file)
-        arguments += ["--version-file", str(version_file)]
+        arguments += ["--version-file", str(version_file), "--icon", str(ICON)]
 
     suffix = ".exe" if sys.platform.startswith("win") else ""
     built = work_dist / name if options.onedir else work_dist / (name + suffix)
@@ -207,8 +217,6 @@ def build(options, run_pyinstaller):
             shutil.copytree(built, target)
         else:
             shutil.copy2(built, target)
-        for document in DOCUMENTS:
-            shutil.copy2(ROOT / document, (target if options.onedir else DIST_DIR) / document)
     except OSError as exc:
         raise BuildError(f"the executable was built in {built}, but copying it to {DIST_DIR} failed: {exc}\n"
                          "Close the running program (if any) and copy it manually.")

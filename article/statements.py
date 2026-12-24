@@ -5,13 +5,17 @@
 Exact arithmetic where the statement is about the pulses; double precision (numpy) for the eikonals and for the waves with a
 potential. Every function checks one statement and prints one line. These are checks and not proofs.
 """
+from fractions import Fraction
+from itertools import permutations, product
+
 import numpy as np
 
-from common import generator, random_kirchhoff_graph
+from common import generator, is_simple, random_kirchhoff_graph
 
 from commensurable import graphs
-from commensurable.examples import EXAMPLES, random_graph
-from commensurable.procedure import from_graph, load_edges, reconstruct
+from commensurable.examples import EXAMPLES
+from commensurable.random_graphs import random_graph
+from commensurable.procedure import Run, from_graph, load_edges, reconstruct
 from commensurable.space import VertexSpace
 
 EPS = 1e-7
@@ -23,7 +27,7 @@ def whole(data):
 
 def sample():
     source = generator(3)
-    examples = [whole(EXAMPLES[name]) for name in ("main example of the article (Figure 1)", "three graphs with one response (Section 5.6)")]
+    examples = [whole(EXAMPLES[name]) for name in ("main", "three")]
     return examples + [random_kirchhoff_graph(source, *n) for n in ((3, 3, 2, 3), (4, 3, 2, 3), (4, 2, 4, 3), (4, 4, 1, 3), (5, 3, 3, 2), (5, 4, 2, 2))]
 
 
@@ -168,8 +172,27 @@ def theorem_2(edges, p=3):
     assert one != two
 
 
+def lemma_6_2():
+    """Every graph which passes the final test of Steps 3 and 4, i.e. has the given numbers for k <= 2(N - |Y|), has all the given pulses (complete searches
+    for 40 random graphs, exact)."""
+    accepted = rejected = 0
+    for seed in range(40):
+        run = reconstruct(from_graph(load_edges(random_graph(4, 1 + seed % 3, 4, 3, seed))), wanted=None)
+        assert run.complete and run.solutions and all(check.passed for solution in run.solutions for check in solution.checks)
+        if run.record.pulses is None:                                            # everything is found in Step 2
+            continue
+        assert run.record.last == 2 * (run.space.N - len(run.record.state.v))
+        nodes = [run.record.search.root]
+        for node in nodes:
+            nodes.extend(node.children)
+            accepted += node.status == "found"
+            rejected += node.status == "rejected" and node.why[0] == "pulse"
+    assert accepted > 40 and rejected > 40
+    return f"{accepted} graphs accepted, {rejected} rejected"
+
+
 def propositions_8_and_9():
-    """Gluing and switching: the three graphs of Section 5.6, also inside of another graph (exact)."""
+    """Gluing and switching: the three graphs of Section 5.6, also inside of another graph; equal waves which no symmetry exchanges (exact)."""
     parts = {1: [("x", "y", 1), ("x", "y", 2), ("y", "y", 1), ("y", "y", 3)],
              2: [("x", "y", 1), ("x", "y", 2), ("y", "y", 1), ("y", "w", 1), ("y", "w", 1), ("w", "w", 1)],
              3: [("x", "y", 1), ("x", "y", 1), ("y", "y", 1), ("y", "w", 1), ("y", "w", 2), ("w", "w", 1)]}
@@ -179,6 +202,58 @@ def propositions_8_and_9():
         assert answers[0] == answers[1] == answers[2]
     folded = [("g1", "z", 1), ("z", "m", 1), ("z", "m", 1), ("m", "m", 2)]
     assert graphs.pulses([("g1", "z", 1), ("z", "z", 4)], ["g1"], 60) == graphs.pulses(folded, ["g1"], 60)
+    # the parts of the graphs (1) and (3) at one vertex x: a point r of the loop of length 3 in the first part and the vertex w of the second one
+    both = [("g1", "x", 1), ("x", "y", 1), ("x", "y", 2), ("y", "y", 1), ("y", "r", 1), ("r", "y", 2)]
+    both += [tuple(v if v == "x" else v.upper() for v in (a, b)) + (n,) for a, b, n in parts[3]]
+    glued = lambda v, w: graphs.pulses([tuple(v if z == w else z for z in (a, b)) + (n,) for a, b, n in both], ["g1"], 80)
+    assert glued("r", "W") == graphs.pulses(both, ["g1"], 80) != glued("y", "Y")
+
+
+def section_7_3():
+    """Graphs without loops and parallel edges with the same response: the wheel (gluing) and Proposition 10 (switching), also inside of another graph;
+    the complete search gives 21 and 2 graphs, two of them in each case without loops and parallel edges (exact)."""
+    spokes = [("g1", "c", 1)] + [("c", f"r{k}", 1) for k in range(1, 5)]
+    wheel = spokes + [("r1", "r2", 2), ("r2", "r3", 1), ("r3", "r4", 2), ("r4", "r1", 1)]
+    glued = spokes + [("r2", "r3", 1), ("r4", "r1", 1)] + [(f"r{k}", "m", 1) for k in range(1, 5)]
+    pairs = [(1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 4)]
+    first = [(f"y{k}", f"x{i}{j}", 1) for i, j in pairs for k in (i, j)]
+    second = [(f"y{k}", f"x{i}{j}", 1) for i, j in pairs for k in range(1, 5) if k not in (i, j)]
+    ends = [(f"g{i}{j}", f"x{i}{j}", 1 if i == 1 else 2) for i, j in pairs]
+    other = [("g1", "x12", 1), ("g2", "a", 2), ("a", "x13", 1), ("a", "x34", 2), ("x23", "x24", 1), ("x14", "x14", 3), ("a", "x24", 1)]
+    for one, two, number in ((wheel, glued, 21), (ends + first, ends + second, 2), (other + first, other + second, None)):
+        boundary = graphs.boundary_of(one)
+        assert graphs.pulses(one, boundary, 80) == graphs.pulses(two, boundary, 80) and graphs.isometry(one, two) is None
+        if number is not None:
+            assert is_simple(one) and is_simple(two)
+            run = reconstruct(Run(h=Fraction(1), boundary=boundary, edges=one,
+                                  pulses=graphs.pulses(one, boundary, graphs.pulse_count(sum(e[2] for e in one)))), wanted=None)
+            simple = [s for s in run.solutions if is_simple(graphs.erase_valence_two([tuple(e) for e in s.found.edges]))]
+            assert run.complete and len(run.solutions) == number and len(simple) == 2
+
+
+def proposition_11():
+    """Blocks which cover every pair of vertices the same number of times give the same response: blocks of 3, 4 and 5 vertices with edges of length 1, 2 and 3 inside
+    of random graphs, and the 30 Fano planes on seven given points; the complete search gives exactly these 30 graphs (exact)."""
+    source = generator(11)
+    for k in (3, 4, 5):                       # a block contains one vertex of each of k pairs; the number of the second vertices is even or odd
+        choices = list(product((0, 1), repeat=k))
+        even, odd = ([[2 * i + second for i, second in enumerate(c)] for c in choices if sum(c) % 2 == n] for n in (0, 1))
+        for length in (1, 2, 3):
+            for _ in range(4):
+                rest = random_kirchhoff_graph(source, 2 * k, k, 2, 3)
+                boundary = graphs.boundary_of(rest)
+                one, two = (rest + [(f"z{i}", f"v{x}", length) for i, block in enumerate(blocks) for x in block] for blocks in (even, odd))
+                assert graphs.pulses(one, boundary, 50) == graphs.pulses(two, boundary, 50)
+    lines = ((0, 1, 2), (0, 3, 4), (0, 5, 6), (1, 3, 5), (1, 4, 6), (2, 3, 6), (2, 4, 5))
+    planes = {frozenset(frozenset(p[x] for x in line) for line in lines) for p in permutations(range(7))}
+    ends = [(f"g{x}", f"x{x}", 1) for x in range(7)]
+    several = [ends + [(f"y{i}", f"x{x}", 1) for i, line in enumerate(plane) for x in line] for plane in planes]
+    boundary = graphs.boundary_of(several[0])
+    pulses = graphs.pulses(several[0], boundary, graphs.pulse_count(28))
+    assert len(planes) == 30 and all(is_simple(e) and graphs.pulses(e, boundary, len(pulses)) == pulses for e in several)
+    run = reconstruct(Run(h=Fraction(1), boundary=boundary, edges=several[0], pulses=pulses), wanted=None)
+    assert run.complete and len(run.solutions) == 30
+    assert all(sum(graphs.isometry(e, s.found.edges) is not None for s in run.solutions) == 1 for e in several)
 
 
 def corollary_2():
@@ -236,9 +311,9 @@ def main():
         for p in (2, 3):
             theorem_2(edges, p)
     print(f"ok  theorem_2 on {len(small)} graphs, p = 2, 3: {theorem_2.__doc__.splitlines()[0]}")
-    for check in (propositions_8_and_9, corollary_2):
-        check()
-        print(f"ok  {check.__name__}: {check.__doc__.splitlines()[0]}")
+    for check in (lemma_6_2, propositions_8_and_9, section_7_3, proposition_11, corollary_2):
+        numbers = check()
+        print(f"ok  {check.__name__}: {' '.join(check.__doc__.split())}" + (f" {numbers}" if numbers else ""))
     errors = [proposition_7(several[0], mesh) for mesh in (50, 100, 200, 400)]
     assert errors[0] > 1.8 * errors[1] > 3.2 * errors[2] > 5.7 * errors[3]
     print("ok  proposition_7, main example with a random potential: the differences between the jumps and the pulses tend to zero with "

@@ -1,7 +1,7 @@
-"""One run of the program: response -> vertex space -> procedure -> checks (also from the command line).
+"""One run of the program: response -> space of the vertices -> procedure -> checks (also from the command line).
 
     python -m commensurable.procedure graph.json
-    python -m commensurable.procedure --example "main example of the article (Figure 1)" --all --details
+    python -m commensurable.procedure --example main --all --html report.html
 """
 import gc
 import json
@@ -38,12 +38,6 @@ def names_text(names, most=12):
 
 
 # ---------------------------------------------------------------------- the graph found
-@dataclass
-class Piece:
-    """Unit piece of an edge with the number of the step at which it was found."""
-    birth: int
-
-
 class FoundGraph:
     """The Kirchhoff graph of a state, with the history needed for drawing the steps.
 
@@ -209,6 +203,7 @@ class Run:
     boundary: list
     pulses: list
     edges: list = None             # integer edges of the given graph, None if only the response is given
+    finer: int = 1                 # h is the largest possible step divided by this number
     method: str = "space"          # how the first part of the graph is found, see METHODS
     order: str = "layers"          # the order of the search in Step 4: "layers" or "valence" (small valences first)
     start: int = 2                 # order "valence": the first bound of the valences, then it grows by one
@@ -228,14 +223,33 @@ class Run:
         return number_text(self.h * n)
 
 
-def from_graph(edges, check=lambda: None):
-    """Data of the inverse problem for a graph with edges (a, b, exact length). ``check`` may raise an exception to stop."""
+def from_graph(edges, check=lambda: None, finer=1):
+    """Data of the inverse problem for a graph with edges (a, b, exact length). ``check`` may raise an exception to stop.
+
+    The step h is the largest one for which all lengths are its multiples, divided by ``finer``: in the class with a smaller step there may be more
+    graphs with the same response.
+    """
     graphs.check(edges)
     h, numbers = graphs.common_step([e[2] for e in edges])
     whole = [(a, b, n) for (a, b, _), n in zip(edges, numbers)]
     boundary = graphs.boundary_of(whole)
     steps = sum(numbers)
-    return Run(h=h, boundary=boundary, edges=whole, pulses=graphs.pulses(whole, boundary, graphs.pulse_count(steps), check))
+    run = Run(h=h, boundary=boundary, edges=whole, pulses=graphs.pulses(whole, boundary, graphs.pulse_count(steps), check))
+    return with_finer_step(run, finer)
+
+
+def with_finer_step(run, n):
+    """The same data for the step h/n: the pulses arrive at every n-th moment, between them there is nothing."""
+    if n < 1:
+        raise graphs.GraphError("The step h can only be divided by 1, 2, 3, …")
+    if n == 1:
+        return run
+    nothing = dict.fromkeys(run.pulses[0], Fraction(0))
+    rows = [run.pulses[t // n - 1] if t % n == 0 else nothing for t in range(1, len(run.pulses) * n + 1)]
+    edges = None if run.edges is None else [(a, b, k * n) for a, b, k in run.edges]
+    if edges is not None:
+        rows = rows[:graphs.pulse_count(sum(e[2] for e in edges))]
+    return Run(h=run.h / n, boundary=run.boundary, pulses=rows, edges=edges, finer=run.finer * n)
 
 
 def response_to_dict(run):
@@ -243,14 +257,14 @@ def response_to_dict(run):
                          "pulses": [[[str(row[a, b]) for b in run.boundary] for a in run.boundary] for row in run.pulses]}}
 
 
-def from_response(data):
+def from_response(data, finer=1):
     """Only the response: {"response": {"step": h, "boundary": [...], "pulses": [matrix at the time h, 2h, ...]}}."""
     data = data["response"]
     names = [str(x) for x in data["boundary"]]
     rows = []
     for matrix in data["pulses"]:
         rows.append({(a, b): Fraction(str(matrix[i][j])) for i, a in enumerate(names) for j, b in enumerate(names)})
-    return Run(h=graphs.parse_length(data["step"]), boundary=names, pulses=rows)
+    return with_finer_step(Run(h=graphs.parse_length(data["step"]), boundary=names, pulses=rows), finer)
 
 
 def _number(run, kind, edges, others):
@@ -296,7 +310,7 @@ def _compare(run, solution):
     for v, a in picture.vectors.items():
         row = space.G * a
         total = total + unit[v] * (row * row.transpose())
-    solution.checks.append(Check("Conditions (V1)–(V3) of Theorem 4: the vectors of the vertices form a vertex system",
+    solution.checks.append(Check("The vectors of the vertices satisfy the conditions (V1)–(V3) of Theorem 4",
                                  total == space.G and _equations(edges, picture, space)))
     if solution.relation == "different" and graphs.isometry(picture.reduced, run.picture.reduced) is not None:
         solution.relation = "gluing"
@@ -328,8 +342,7 @@ RELATION = {
     "isometric": "The graph found is the given graph (an isometry fixing the boundary).",
     "gluing": "The graph found is not the given graph, but the two are related by gluing: after gluing the points which "
               "the waves do not distinguish they coincide (Proposition 8).",
-    "different": "The graph found has the same response, but the two graphs are not related by gluing (Proposition 9 gives "
-                 "such pairs).",
+    "different": "The graph found has the same response, but the two graphs are not related by gluing (see Propositions 9–11).",
     "unknown": "Only the response is given, so there is no graph to compare with.",
 }
 
@@ -402,18 +415,17 @@ def _reconstruct(run, control, wanted, on_solution):
 # ---------------------------------------------------------------------- report
 def theorem_text(run):
     """What is guaranteed for the given graph."""
-    text = ("Every graph found has the given response, and if the search comes to its end, all the Kirchhoff graphs with "
-            "lengths that are multiples of h and with this response are found (Theorem 1).")
+    text = ("Every graph found has the given response, and if the search comes to its end, all graphs with lengths in hℕ "
+            "and with this response are found (Theorem 1).")
     if run.edges is None:
         return text
     hidden, p = graphs.hidden_vertices(run.edges), run.picture
     if not hidden:
-        return ("There are no hidden vertices: every branching vertex of the cyclic part carries a tree or a boundary "
-                "edge, or the graph is a tree. Steps 1–3 find it, and it is the only graph without hidden vertices which has this response "
-                "(Theorem 3); graphs with hidden vertices may have the same response. " + text)
+        return ("There are no hidden vertices: a boundary edge or a tree is attached to every interior vertex of the core"
+                + (", or the graph is a tree" if not graphs.core(run.edges) else "") + ". Steps 1–3 find the graph without any search, and it is the only graph "
+                "without hidden vertices which has this response (Theorem 3); graphs with hidden vertices may have the same response. " + text)
     seen = "" if p is None else " The graph is " + (
-        "visible from the boundary" if p.visible else "visible from the boundary after gluing" if p.visible_after_gluing
-        else "not visible from the boundary") + "; the method does not need visibility."
+        "visible" if p.visible else "visible after gluing" if p.visible_after_gluing else "not visible, even after gluing") + "; the procedure does not need visibility."
     return f"Hidden vertices: {names_text(hidden)}.{seen} " + text
 
 
@@ -421,7 +433,7 @@ def method_text(run):
     """The method, how far it went and its time."""
     log = run.record.peeling
     if run.method != "peeling" or log is None:
-        return f"Method: the vertex space, computed in {run.space_seconds:.2f} s; points passed in Step 2: {run.stats.passed}."
+        return f"Method: the space of the vertices, computed in {run.space_seconds:.2f} s; points found in Step 2: {run.stats.passed}."
     text = f"Method: leaf peeling, sheaves removed: {run.stats.peeled}, time {log.seconds:.2f} s."
     if log.core is None:
         return text + (" The whole graph is found by it: a tree." if run.solutions else "")
@@ -445,7 +457,7 @@ def search_text(run, short=False):
         if n == 0:
             return "The search is complete: no Kirchhoff graph with this step has the given response."
         many = "exactly one Kirchhoff graph" if n == 1 else f"exactly {n} Kirchhoff graphs"
-        return f"The search is complete: there {'is' if n == 1 else 'are'} {many} with lengths in hN, h = {number_text(run.h)}, and this response."
+        return f"The search is complete: there {'is' if n == 1 else 'are'} {many} with lengths in hℕ, h = {number_text(run.h)}, and this response."
     search, known = run.record.search, ""
     if search is not None and search.order == "valence" and search.finished >= 2:
         known = f" But it is complete up to the valence {search.finished}{'.' if short else ': '}"
@@ -475,59 +487,15 @@ def step_name(step):
     return STEP_NAMES[step.kind] + (f", layer {step.layer}" if step.kind == "L" else "")
 
 
-def report(run):
-    L = run.measure
-    lines = ["DATA"]
-    if run.edges is not None:
-        lines += [f"  given graph: {edges_text(run, run.edges)}"]
-    lines += [f"  boundary: {', '.join(run.boundary)};  step h = {number_text(run.h)}",
-              f"  response: {len(run.pulses)} pulses per pair, times {L(1)} … {L(len(run.pulses))}"]
-    if run.space is None and run.method == "space":
-        return "\n".join(lines)
-    S = run.space
-    lines += ["", "METHOD", "  " + method_text(run)]
-    if S is not None:
-        lines += ["", "SPACE OF THE VERTICES (Section 4)" + (", used for the comparison of the graphs" if run.method != "space" else ""),
-                  f"  N = dim H = {S.N}",
-                  f"  total length from the response: |Ω| = {L(int(S.steps.p))}"]
-    if run.picture is not None:
-        p = run.picture
-        lines += [f"  vertices of the given graph with the step h: {p.size}, distinct vectors: {p.distinct}",
-                  f"  visible: {'yes' if p.visible else 'after gluing' if p.visible_after_gluing else 'no'};  "
-                  f"hidden vertices: {', '.join(map(str, p.hidden)) or 'none'}"]
-    lines += ["", "WHAT IS GUARANTEED", "  " + theorem_text(run)]
-    s = run.stats
-    for number, solution in enumerate(run.solutions, 1):
-        head = "RECONSTRUCTION" if len(run.solutions) == 1 else f"RECONSTRUCTION, graph {number}"
-        lines += ["", f"{head} ({solution.seconds:.1f} s)"]
-        for k, step in enumerate(solution.found.steps, 1):
-            lines.append(f"  {k}. [{STEP_NAMES[step.kind]}] {step.title}")
-            lines += [f"       {line}" for line in step.lines]
-            for (a, b), values in list(step.table.items())[:12]:
-                lines.append(f"       F({a}, {b}): " + ", ".join(f"F({k + step.first}) = {v}" for k, v in enumerate(values)))
-        lines += ["", "  Result: " + edges_text(run, solution.found.edges), "  Checks:"]
-        lines += [f"    {'ok  ' if c.passed else 'FAIL'} {c.text}" for c in solution.checks]
-        lines += ["    " + RELATION[solution.relation]]
-    lines += ["", "SEARCH", "  " + search_text(run),
-              f"  Step 4{order_text(run)}: partial graphs {s.partial}, contradictions: {s.rejected}, "
-              f"repetitions skipped: {s.repeated}; {run.seconds:.1f} s"]
-    return "\n".join(lines)
-
-
-def report_short(run):
-    """The first graph with all the steps, the others as lists of edges."""
-    solutions = run.solutions
-    run.solutions = solutions[:1]
-    text = report(run)
-    run.solutions = solutions
-    text = text[:text.index("\nSEARCH")] + "\nALL THE GRAPHS FOUND\n"
-    text += "\n".join(f"  {k}{found_as(s)}. [{s.relation}] {edges_text(run, s.found.edges)}" for k, s in enumerate(solutions, 1))
-    return text + "\n\nSEARCH\n  " + search_text(run)
-
-
 def load_edges(data):
-    """Edges (a, b, exact length) of a graph file (the format of Metric Graph Propagation)."""
+    """Edges (a, b, exact length) of a graph file (docs/6-reports-and-files.md)."""
     return [(str(e["a"]), str(e["b"]), graphs.parse_length(e["length"])) for e in data["edges"]]
+
+
+def load_places(data):
+    """{name: (x, y)}: the positions of the vertices in the picture, if the file contains them."""
+    places = data.get("positions") or {item["name"]: item["position"] for item in data.get("vertices", ()) if item.get("position")}
+    return {str(v): (float(x), float(y)) for v, (x, y) in places.items()}
 
 
 def load_types(data):
@@ -545,48 +513,67 @@ def load_types(data):
 
 def main(arguments=None):
     import argparse
-    from .examples import EXAMPLES
+    from . import notation, report
+    from .examples import BY_KEY, EXAMPLES
+    notation.console()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("file", nargs="?", help="graph file or response file (JSON)")
-    parser.add_argument("--example", choices=list(EXAMPLES))
-    parser.add_argument("--all", action="store_true", help="find all the graphs with this response")
-    parser.add_argument("--details", action="store_true",
-                        help="the detailed record: what is used, computed, found and checked at every step")
+    parser.add_argument("--example", choices=list(EXAMPLES), metavar="NAME", help="an example of the library; --list shows the names")
+    parser.add_argument("--list", action="store_true", help="show the names of all examples")
+    parser.add_argument("--all", action="store_true", help="find all graphs with this response")
+    parser.add_argument("--level", choices=list(report.LEVELS), default="steps", help="how much the report tells")
+    parser.add_argument("--details", action="store_true", help="print the detailed record: what is used, computed, found and checked at every step")
+    parser.add_argument("--html", metavar="FILE", help="write the report as a web page with pictures")
+    parser.add_argument("--latex", metavar="FILE", help="write the report for LaTeX with TikZ pictures")
     parser.add_argument("--method", choices=list(METHODS), default="space",
-                        help="space: vertex space (Kaplun, Belishev); peeling: leaf peeling (Avdonin, Kurasov), then Steps 3 and 4 if there are cycles")
-    parser.add_argument("--small-first", action="store_true",
-                        help="Step 4: partial graphs with small valences first; usually faster")
+                        help="space: space of the vertices (Kaplun, Belishev); peeling: leaf peeling (Avdonin, Kurasov), then Steps 3 and 4 if there are cycles")
+    parser.add_argument("--finer", type=int, metavar="N", help="look for graphs with lengths which are multiples of h/N")
+    parser.add_argument("--small-first", action="store_true", help="Step 4: partial graphs with small valences first; usually the first graph is found faster")
     parser.add_argument("--start-valence", type=int, metavar="N",
-                        help="small valences first: begin with all the valences up to N (usually 2), then increase the bound by one")
+                        help="small valences first: begin with all valences up to N (usually 2), then increase the bound by one")
+    parser.add_argument("--time-limit", type=float, metavar="SECONDS", help="stop the search after this time")
     parser.add_argument("--python-only", action="store_true", help="do not use the compiled code for the inner loop of Step 4")
     options = parser.parse_args(arguments)
+    if options.list:
+        for example in BY_KEY.values():
+            print(f"{example.key:14s} {example.title}  [{example.group}{', ' + example.place if example.place else ''}]  {example.graphs} graph{'s' * (example.graphs > 1)}")
+        return
     native.enabled = not options.python_only
-    if options.example:
-        run = from_graph(load_edges(EXAMPLES[options.example]))
-    elif options.file:
-        with open(options.file, encoding="utf-8") as handle:
-            data = json.load(handle)
-        try:
-            if "response" in data:
-                run = from_response(data)
-            else:
-                edges = load_edges(data)
-                graphs.check(edges, load_types(data))
-                run = from_graph(edges)
-        except graphs.GraphError as error:
-            parser.error(str(error))
-    else:
-        parser.error("give a file or --example")
+    places, title = {}, ""
+    try:
+        if options.example:
+            data, title = EXAMPLES[options.example], BY_KEY[options.example].title
+        elif options.file:
+            with open(options.file, encoding="utf-8") as handle:
+                data = json.load(handle)
+        else:
+            parser.error("give a file or --example (see --list)")
+        finer = options.finer or int(data.get("finer", 1))
+        if "response" in data:
+            run = from_response(data, finer)
+        else:
+            edges, places = load_edges(data), load_places(data)
+            graphs.check(edges, load_types(data))
+            run = from_graph(edges, finer=finer)
+    except graphs.GraphError as error:
+        parser.error(str(error))
     if options.start_valence is not None and options.start_valence < 2:
         parser.error("the valences of interior vertices are at least 2")
     run.method, run.start = options.method, options.start_valence or 2
     run.order = "valence" if options.small_first or options.start_valence else "layers"
-    run = reconstruct(run, wanted=None if options.all else 1)
+    end = None if options.time_limit is None else time.time() + options.time_limit
+    run = reconstruct(run, Control(None if end is None else lambda: time.time() > end), wanted=None if options.all else 1)
+    document = report.build(run, options.level, title=title, places=places)
+    for name, write in ((options.html, report.to_html), (options.latex, report.to_latex)):
+        if name:
+            with open(name, "w", encoding="utf-8") as handle:
+                handle.write(write(document))
+            print(f"The report was written to {name}")
     if options.details:
         from .details import details_text
-        print(details_text(run) + "\n\n" + "=" * 110 + "\n" + report_short(run))
-    else:
-        print(report(run))
+        print(details_text(run) + "\n\n" + "=" * 110)
+    if options.details or not (options.html or options.latex):
+        print(report.to_text(document))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,68 @@
 # Changelog of Commensurable Graph Reconstruction
 
-The version is stored in `commensurable/version.py`. Up to the version 2.0.0 the program was a part of the project
-[graph_propagation](https://github.com/a-kaplun-mphys/graph_propagation).
+The version is stored in `commensurable/version.py`. The first public version is 3.0.0. The notes on the versions before it use the words, letters and numbers of earlier versions of the article.
+
+## [3.0.0] – 2026-12-24
+
+The first public version. The words, letters and numbers of steps, sections and figures are those of the final version of the article.
+
+### The window
+- A **new window** with pages for the graph, the procedure, the details, the response, the distances, the result, all graphs and the report. At the left side are the graph, the examples and the random graphs; the buttons which start
+  the reconstruction are always visible. Texts and pictures are sharp on screens with a high resolution, and their size can be changed (Ctrl and + or −).
+- **Procedure**: the scheme of Figure 2 can be clicked. **Details**: the search is drawn as a tree, as in Figure 8, and every partial graph in layers, as in Figure 6.
+- **Graph**: the subdivided graph can be shown; vertices and edges have a menu of the right mouse button; **Undo** takes back changes, and
+  the results stay if only the picture was changed.
+- **Constructions**: another graph with the same eikonal algebra (Theorem 2), the graph with all equal points glued (Proposition 8), a boundary edge at every vertex (Theorem 3).
+- Pages **Documentation** and **About**: version, author, links to GitHub and to the website, citation, data of the installation.
+
+### Examples and random graphs
+- A **library of 45 examples** in seven groups, with descriptions, the place in the article and the number of graphs with the same response: graphs which show one step each, well-known graphs, molecules, irrational lengths, and unknown
+  graphs of which only the response is given.
+- **Random graphs** of nine kinds (any graph, tree, regular, planar, bipartite, cactus, square and hexagonal lattice, the present graph with new lengths), with the number of hidden vertices, a bound for the valences, the places of the boundary
+  edges, the distribution of the lengths, the step and the seed. Graphs with a **desired property**, for example several graphs with the same response.
+- **Series** of random graphs with statistics as in Table 3 of the article, and a table for a spreadsheet; also `python -m commensurable.random_graphs`.
+
+### Reports
+- Reports with pictures in three levels, as a **web page** in one file, for **LaTeX** with TikZ pictures, or as text. Every picture can be saved as SVG or TikZ.
+
+### Method
+- The option **step h/n** looks for graphs in a larger class (Section 9.2, question 4): a loop of length 4 on an edge of length 2 has one graph with the step 2, two with the step 1, and eight with the step 1/2.
+
+### Command line
+- Examples have short names (`--list`, `--example three`); `--level`, `--html`, `--latex`, `--finer`; `python main.py graph.json` opens a file.
+
+### Documentation
+- A detailed **documentation** in the folder `docs`, which can be read on GitHub and in the program.
+
+### License
+- The program is released under the **MIT License**. The licenses of the libraries are listed in `docs/license-and-credits.md`, and the executable contains their texts.
+
+## [2.10.0] – 2026-12-23
+
+### Changed
+- **Fewer numbers are compared** in Step 3 and in the final test of Step 4: F(k) for k ≤ 2(N − |Y|), where |Y| is the number of the found vertices
+  (Lemma 6.2 of the article). Before, it was k ≤ 2N + 1 and k ≤ N + ν(X)/2 + 2. After the leaf peeling, where N is not computed, k < ν(X), the
+  sum of the valences of the vertices which are not found. The graphs found are the same. The detailed record explains why these numbers are enough.
+
+### Added
+- An example with a Fano plane (Proposition 11): exactly 30 graphs have this response, all of them without loops and parallel edges.
+- `article/statements.py` checks Lemma 6.2, Proposition 11 and the example of equal waves which no symmetry exchanges (Section 7.3).
+
+### Fixed
+- `article/random_graphs.py`: the limit of a search counts only the elementary steps of Step 4, as the article says. Before, every number Φ(k) which was
+  computed and every partial graph counted like 256 steps, so the searches were given up too early. The results are computed again. They
+  also give the time of the procedure alone, without the computation of the given pulses and the checks.
+
+## [2.9.1] – 2026-12-23
+
+### Added
+- Two examples from Section 7.3 of the article: graphs **without loops and parallel edges** which are not determined by their response, a wheel
+  (gluing, 21 graphs with this response) and the switching of Proposition 10 (exactly two graphs).
+- `article/statements.py` checks Proposition 10, also inside of another graph, and the numbers of the graphs in both examples.
+
+### Fixed
+- The explanations agree with the article: only the vector of a *found* vertex has the norm squared 1/valence, and a wrong choice can pass the test of
+  its layer; it is rejected at the latest when the graph is complete and is compared with all the pulses.
 
 ## [2.9.0] – 2026-12-23
 
@@ -37,7 +98,7 @@ The version is stored in `commensurable/version.py`. Up to the version 2.0.0 the
 ## [2.6.0] – 2026-12-23
 
 ### Added
-- **Vertices with a type**: "+ Boundary" and "+ Interior" add a vertex with the next free name (g1, g2, … and v1, v2, …, as in Metric Graph Propagation) or
+- **Vertices with a type**: "+ Boundary" and "+ Interior" add a vertex with the next free name (g1, g2, … and v1, v2, …) or
   with a chosen one. A list shows all the vertices with their types; a type can be changed there. The reconstruction does not start, and an error
   explains why, if a boundary vertex has not exactly one edge or an interior one has less than two. Such vertices are marked in the list and in the picture: red if there are too many edges, brown if some are missing.
 - The types are saved in graph files and checked when a file is used, also on the command line.
